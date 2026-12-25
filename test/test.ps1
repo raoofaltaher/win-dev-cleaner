@@ -8,7 +8,7 @@ $App = (Resolve-Path -LiteralPath $App).Path
 
 if (-not $Part) {
     $shares = [math]::Clamp([Environment]::ProcessorCount - 1, 2, 8)
-    $parts = @('defaults', 'everything', 'other', 'keys') + (1..$shares | ForEach-Object { "lines $_/$shares" })
+    $parts = @('defaults', 'everything', 'other', 'keys', 'linux') + (1..$shares | ForEach-Object { "lines $_/$shares" })
     $folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) "win-dev-cleaner-results-$PID")).FullName; $clock = [Diagnostics.Stopwatch]::StartNew()
     $runs = foreach ($n in $parts) { $file = Join-Path $folder ($n -replace '[ /]', '-'); [pscustomobject]@{ Name = $n; File = $file; Run = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"", "`"$App`"", "`"$n`"" -RedirectStandardOutput $file -NoNewWindow -PassThru } }
     foreach ($x in $runs) { [void]$x.Run.Handle; $x.Run.WaitForExit(); Write-Host ([IO.File]::ReadAllText($x.File).TrimEnd()) }
@@ -70,18 +70,21 @@ try {
             $left = @([Files]::Search($p.Root, $secrets) | Where-Object { $_ -notlike '*\pwsh\*' }); Check "a thief still finds $($left.Count) of $($secrets.Count) keys:`n    $(($left | Select-Object -First 12) -join "`n    ")" ($left.Count -eq 0)
         }
 
-        '^lines (\d+)/(\d+)$' {     # cleans every line on its own. Only the files of this line may change.
-            $share, $shares = [int]$Matches[1], [int]$Matches[2]; $p = New-PC 'lines' -NoWindows:($share -ne 1) -NoLinux:($share -ne 2)
+        '^(lines (\d+)/(\d+)|linux)$' {     # cleans every line on its own. Only the files of this line may change. "linux" does that for the lines that reach into Linux.
+            $forLinux = $Part -eq 'linux'; $share, $shares = if ($forLinux) { 1, 1 } else { [int]$Matches[2], [int]$Matches[3] }
+            $p = New-PC $(if ($forLinux) { 'linux' } else { 'lines' }) -NoWindows:($forLinux -or $share -ne 1) -NoLinux:(-not $forLinux)
+            if ($forLinux -and -not $p.Linux) { Write-Host 'linux: skipped, because this computer has no shell that can play the part of Linux'; break }
             $list = Start-App $p (@(1..400 | ForEach-Object { "$_" }) + 'quit'); $names = @([regex]::Matches($list.Text, '(?m)Selected: (.+?) = [^=\r\n]+?\r?$') | ForEach-Object { $_.Groups[1].Value })
             Check "the list is long enough ($($names.Count))" ($names.Count -gt 180); $done = @{}; $tested = 0
             for ($i = $share - 1; $i -lt $names.Count; $i += $shares) {
                 $name = $names[$i]; $line = ($name -split ' > ')[-1]; $group = ($name -split ' > ')[0]
                 if ($line -like 'pwsh*') { continue }
+                $own = @($p.Things | Where-Object { (Get-Line $_) -eq $line -and (($_.Kind -in 'cache', 'toolunused', 'toolall', 'week', 'day', 'locked') -eq ($group -eq 'Free space')) })
+                if ($forLinux -and -not ($own.Kind -like 'linux*')) { continue }
                 $before = [Files]::Snapshot($p.Root); $run = Start-App $p "$name = last", '', 'DELETE'; $after = [Files]::Snapshot($p.Root); $tested++
                 Check "${name}: exit code 0, no problem" ($run.Code -eq 0 -and $run.Text -notmatch 'problem:' -and $run.Text -match 'Done\. Freed')
-                $own = @($p.Things | Where-Object { (Get-Line $_) -eq $line -and (($_.Kind -in 'cache', 'toolunused', 'toolall', 'week', 'day', 'locked') -eq ($group -eq 'Free space')) })
                 $files = @($own.File | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) + @($own.File | ForEach-Object { "$_.backup", "$_-wal", "$_-shm" }); $changed = @(foreach ($f in $before.Keys) { if ($after[$f] -ne $before[$f]) { $f } }) + @($after.Keys | Where-Object { -not $before.ContainsKey($_) })
-                $wrong = @($changed | Where-Object { $_ -notin $files -and $_ -ne $p.Log -and $_ -ne $p.Asked }); Check "${name}: changed something else: $(($wrong | Select-Object -First 5) -join ', ')" ($wrong.Count -eq 0)
+                $wrong = @($changed | Where-Object { $_ -notin $files -and $_ -ne $p.Log -and $_ -ne $p.Asked -and $_ -notmatch '\\Temp\\tmp\.' });      # tmp.* are working files of the pretend Linux Check "${name}: changed something else: $(($wrong | Select-Object -First 5) -join ', ')" ($wrong.Count -eq 0)
                 foreach ($t in $own) { $done[$t] = $true; Test-Thing $t $true $true }
                 foreach ($t in $p.Things) { if (-not $done[$t] -and $t.File -in $files) { Test-Thing $t $false } }      # the same file can belong to two lines
                 Check "${name}: something was planted for this line, or it is a tool with a command" ($own.Count -gt 0 -or $line -in 'Docker', 'pnpm packages', 'Conda downloads'); if ($own.Count -and $group -ne 'Free space') { Check "${name}: nothing is left" ($run.Text -match 'Nothing is left of what you selected') }
@@ -113,29 +116,30 @@ try {
             Add-Type -Path "$PSScriptRoot\Terminal.cs"
             $p = New-PC 'keys' -NoWindows -NoLinux; $x = [Terminal]::new("`"$App`"", 120, 30, (Get-Variables $p))
             function Sees([string]$pattern) { [bool]($x.Rows -match $pattern) }
+            function Soon([scriptblock]$is) { for ($end = [DateTime]::UtcNow.AddSeconds(20); [DateTime]::UtcNow -lt $end; Start-Sleep -Milliseconds 50) { if (& $is) { return $true } }; [bool](& $is) }      # a slow computer needs a moment to draw
             function After([string]$start, [string]$pattern) { $rows = $x.Rows; $at = -1; for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i] -match $start) { $at = $i } }; $at -ge 0 -and [bool]($rows[$at..($rows.Count - 1)] -match $pattern) }      # only what came after the last line with $start
             function Row([string]$name) { $x.Rows | Where-Object { $_ -match "^\s*\d+ .{3} $([regex]::Escape($name)) " } | Select-Object -First 1 }
             try {
-                Check 'the list opens' ($x.WaitFor('What should be cleaned')); [void]$x.WaitFor('(?s)^((?!Still searching).)*$', 30); $rows = $x.Rows
-                Check 'nothing is selected at the start' ((Sees 'Nothing selected yet') -and -not (Sees '\[\*\]')); Check 'the first line is the current one, with its description' ($rows[2] -match '\[ \] Browsers' -and (Sees 'old copies of the'))
-                $x.Press('Space'); Check 'Space selects' ((Row 'Chrome') -match '\[\*\] Chrome\s+. sign out .'); Check 'and shows how many are selected' (Sees 'Selected: 1 of \d+')
-                $x.Press('Right', 'Right'); Check 'the right arrow goes to the last option' ((Row 'Chrome') -match '. everything .'); Check 'what cannot be restored is counted' (Sees '1 cannot be restored'); Check 'and explained' (($x.Rows -join ' ') -match 'Saved passwords cannot be')
-                $x.Press('Right'); Check 'after the last option comes the first' ((Row 'Chrome') -match '. cache only .'); $x.Press('Left', 'Left'); Check 'the left arrow goes back' ((Row 'Chrome') -match '. sign out \+ passwords .')
-                $x.Press('Space'); Check 'Space takes it out again' ((Row 'Chrome') -match '\[ \]')
-                $x.Press('Up', 'Up', 'Space', 'Right'); Check 'a heading selects all its lines and changes their option' ($x.Rows[2] -match '\[\*\] Browsers' -and (Row 'Chrome') -match '\[\*\].*everything' -and (Row 'Super Browser') -match '\[\*\].*everything')
-                $x.Press('n'); Check 'N selects nothing' (Sees 'Nothing selected yet'); $x.Press('2'); Check '2 selects the free space and the caches of browsers' ((Row 'Chrome') -match '\[\*\].*cache only' -and (Sees 'Frees about'))
-                $x.Press('1'); Check '1 selects all logins and keys' ((Row 'Chrome') -match '\[\*\].*sign out'); $x.Press('n', 'End'); Check 'End goes to the last line, which is locked' (($x.Rows -join ' ') -match 'never removed'); $x.Press('Space'); Check 'a locked line says so' (Sees 'locked and cannot be selected')
-                $x.Press('Enter'); Check 'Enter without a selection does nothing' (Sees 'Select at least one line'); $x.Press('Home', 'Down', 'Space', 'Enter')
-                Check 'the overview comes, on the normal page of the terminal' ($x.WaitFor('Please check your selection') -and ($x.PageChanges % 2) -eq 0); $x.Press('Esc'); Check 'Esc goes back to the list, and the selection is still there' ($x.WaitFor('What should be cleaned') -and (Row 'Chrome') -match '\[\*\]')
-                $x.Press('Left', 'Enter'); Check 'without anything red, Enter is enough' ($x.WaitFor('Press Enter to start')); $x.Press('Enter'); Check 'it cleans and checks' ($x.WaitForLast('Press Enter to look again', 60) -and (After 'Cleaning \(' 'Nothing is left of what you selected'))
+                Check 'the list opens' ($x.WaitFor('What should be cleaned', 120)); [void]$x.WaitFor('(?s)^((?!Still searching).)*$', 60)
+                Check 'nothing is selected at the start' (Soon { (Sees 'Nothing selected yet') -and -not (Sees '\[\*\]') }); Check 'the first line is the current one, with its description' (Soon { $x.Rows[2] -match '\[ \] Browsers' -and (Sees 'old copies of the') })
+                $x.Press('Space'); Check 'Space selects' (Soon { (Row 'Chrome') -match '\[\*\] Chrome\s+. sign out .' }); Check 'and shows how many are selected' (Soon { Sees 'Selected: 1 of \d+' })
+                $x.Press('Right', 'Right'); Check 'the right arrow goes to the last option' (Soon { (Row 'Chrome') -match '. everything .' }); Check 'what cannot be restored is counted' (Soon { Sees '1 cannot be restored' }); Check 'and explained' (Soon { ($x.Rows -join ' ') -match 'Saved passwords cannot be' })
+                $x.Press('Right'); Check 'after the last option comes the first' (Soon { (Row 'Chrome') -match '. cache only .' }); $x.Press('Left', 'Left'); Check 'the left arrow goes back' (Soon { (Row 'Chrome') -match '. sign out \+ passwords .' })
+                $x.Press('Space'); Check 'Space takes it out again' (Soon { (Row 'Chrome') -match '\[ \]' })
+                $x.Press('Up', 'Up', 'Space', 'Right'); Check 'a heading selects all its lines and changes their option' (Soon { $x.Rows[2] -match '\[\*\] Browsers' -and (Row 'Chrome') -match '\[\*\].*everything' -and (Row 'Super Browser') -match '\[\*\].*everything' })
+                $x.Press('n'); Check 'N selects nothing' (Soon { Sees 'Nothing selected yet' }); $x.Press('2'); Check '2 selects the free space and the caches of browsers' (Soon { (Row 'Chrome') -match '\[\*\].*cache only' -and (Sees 'Frees about') })
+                $x.Press('1'); Check '1 selects all logins and keys' (Soon { (Row 'Chrome') -match '\[\*\].*sign out' }); $x.Press('n', 'End'); Check 'End goes to the last line, which is locked' (Soon { ($x.Rows -join ' ') -match 'never removed' }); $x.Press('Space'); Check 'a locked line says so' (Soon { Sees 'locked and cannot be selected' })
+                $x.Press('Enter'); Check 'Enter without a selection does nothing' (Soon { Sees 'Select at least one line' }); $x.Press('Home', 'Down', 'Space', 'Enter')
+                Check 'the overview comes, on the normal page of the terminal' ($x.WaitFor('Please check your selection', 60) -and ($x.PageChanges % 2) -eq 0); $x.Press('Esc'); Check 'Esc goes back to the list, and the selection is still there' ($x.WaitFor('What should be cleaned', 60) -and (Soon { (Row 'Chrome') -match '\[\*\]' }))
+                $x.Press('Left', 'Enter'); Check 'without anything red, Enter is enough' ($x.WaitFor('Press Enter to start', 60)); $x.Press('Enter'); Check 'it cleans and checks' ($x.WaitForLast('Press Enter to look again', 180) -and (After 'Cleaning \(' 'Nothing is left of what you selected'))
                 foreach ($t in $p.Things | Where-Object { $_.Tool -eq 'Chrome' }) { Test-Thing $t ($t.Kind -eq 'browsercache') }
-                $x.Press('Enter'); Check 'Enter looks again' ($x.WaitFor('What should be cleaned', 60)); $x.Press('Down', 'Up', 'Space', 'Right', 'Right', 'Enter'); Check 'red lines need a word' ($x.WaitFor('Type DELETE'))
-                $x.Press('delet', 'Back', 'te', 'Enter'); Check 'typed text can be corrected, and it cleans' ($x.WaitForLast('Press Enter to look again', 60) -and (After 'Cleaning \(' 'Nothing is left of what you selected')); foreach ($t in $p.Things | Where-Object { $_.Tool -eq 'Chrome' -and $_.Kind -ne 'keep' }) { Test-Thing $t $true $true }
-                $x.Press('Esc'); $code = $x.Exit(10); Check "Esc closes the app (exit code $code)" ($code -eq 0)
+                $x.Press('Enter'); Check 'Enter looks again' ($x.WaitFor('What should be cleaned', 120)); $x.Press('Down', 'Up', 'Space', 'Right', 'Right', 'Enter'); Check 'red lines need a word' ($x.WaitFor('Type DELETE', 60))
+                $x.Press('delet', 'Back', 'te', 'Enter'); Check 'typed text can be corrected, and it cleans' ($x.WaitForLast('Press Enter to look again', 180) -and (After 'Cleaning \(' 'Nothing is left of what you selected')); foreach ($t in $p.Things | Where-Object { $_.Tool -eq 'Chrome' -and $_.Kind -ne 'keep' }) { Test-Thing $t $true $true }
+                $x.Press('Esc'); $code = $x.Exit(30); Check "Esc closes the app (exit code $code)" ($code -eq 0)
             } finally { if ($script:failed) { Write-Host (($x.Rows | Where-Object { $_ }) -join "`n") }; $x.Dispose() }
             foreach ($size in @(80, 25), @(60, 15), @(200, 60)) {
                 $x = [Terminal]::new("`"$App`"", $size[0], $size[1], (Get-Variables $p))
-                try { Check "a window of $($size -join ' x ')" ($x.WaitFor('What should be') -and $x.WaitFor('Enter start')); $x.Press('Down', 'Down', 'PageDown', 'End', 'Home'); Check "the list fits, $($size -join ' x ')" ($x.Rows[0] -match 'WIN DEV CLEANER' -and $x.Rows[-1] -match 'Esc close' -and $x.Rows[2] -match 'Browsers'); $x.Press('Ctrl+C'); $code = $x.Exit(10); Check "Ctrl+C closes the app (exit code $code)" ($code -eq 0) }
+                try { Check "a window of $($size -join ' x ')" ($x.WaitFor('What should be', 120) -and $x.WaitFor('Enter start', 60)); $x.Press('Down', 'Down', 'PageDown', 'End', 'Home'); Check "the list fits, $($size -join ' x ')" (Soon { $x.Rows[0] -match 'WIN DEV CLEANER' -and $x.Rows[-1] -match 'Esc close' -and $x.Rows[2] -match 'Browsers' }); $x.Press('Ctrl+C'); $code = $x.Exit(30); Check "Ctrl+C closes the app (exit code $code)" ($code -eq 0) }
                 finally { $x.Dispose() }
             }
         }

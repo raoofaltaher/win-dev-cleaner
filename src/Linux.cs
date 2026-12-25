@@ -132,7 +132,7 @@ namespace WinDevCleaner
             Silent.Clear();
             looking = Task.Run(() => Distros.AsParallel().AsOrdered().SelectMany(d =>
             {
-                string text = Run(d, ReadScript, 60);
+                string text = Run(d, ReadScript, 120);
                 if (!text.Contains("DONE")) lock (Silent) Silent.Add(d);
                 return Understand(d, text);
             }).ToList());
