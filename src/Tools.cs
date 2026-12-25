@@ -23,8 +23,9 @@ namespace WinDevCleaner
         /// <summary>The drive with the caches, normally C:\. Work PCs can have the home folder on a network drive.</summary>
         public static readonly string Drive = Path.GetPathRoot(Local.StartsWith(@"\\") ? Environment.SystemDirectory : Local);
 
-        /// <summary>Set by test.ps1: never close programs or start Linux on the computer that runs the test.</summary>
-        public static readonly bool Testing = Environment.GetEnvironmentVariable("WINDEVCLEANER_TEST") == "1";
+        /// <summary>Set by the tests: never close programs or start Linux on the computer that runs the test. Every test has its own number, so they can run side by side.</summary>
+        public static readonly string TestNumber = Environment.GetEnvironmentVariable("WINDEVCLEANER_TEST");
+        public static readonly bool Testing = !string.IsNullOrEmpty(TestNumber);
 
         static string Get(string variable, Environment.SpecialFolder folder)
         {
@@ -38,10 +39,28 @@ namespace WinDevCleaner
     {
         static int busy;        // length of the "..." line that is on the screen now
 
+        /// <summary>Names are up to this long.</summary>
+        const int NameWidth = 26;
+
+        /// <summary>True when somebody can press keys and see the answer.</summary>
+        public static bool HasKeyboard => !Console.IsInputRedirected && !Console.IsOutputRedirected;
+
+        /// <summary>Runs one step. A problem in it is shown in one line and never stops the app.</summary>
+        public static void Try(Action action, Action<string> onProblem = null)
+        {
+            try { action(); }
+            catch (Exception e)
+            {
+                Log.Add("    " + e);
+                string problem = "problem: " + e.GetBaseException().Message.Split('\r', '\n')[0];
+                if (onProblem != null) onProblem(problem); else Row("", problem, ConsoleColor.Yellow);
+            }
+        }
+
         /// <summary>Shows what the app is working on, until the result takes its place.</summary>
         public static void Busy(string name)
         {
-            string text = "    " + name.PadRight(20) + " ...";
+            string text = "    " + name.PadRight(NameWidth) + " ...";
             if (Log.Started) Log.Add(text);
             if (Console.IsOutputRedirected) return;
             EndBusy();
@@ -53,12 +72,13 @@ namespace WinDevCleaner
         public static void Progress(string name, string text)
         {
             if (Console.IsOutputRedirected) return;
-            string line = "    " + name.PadRight(20) + " " + text + " ";
+            string line = "    " + name.PadRight(NameWidth) + " " + text + " ";
+            line = line.Substring(0, Math.Min(line.Length, Math.Max(20, Console.WindowWidth - 1)));
             Console.Write("\r" + line.PadRight(busy));
             busy = Math.Max(busy, line.Length);
         }
 
-        static void EndBusy()
+        public static void EndBusy()
         {
             if (busy > 0) Console.Write("\r" + new string(' ', busy) + "\r");
             busy = 0;
@@ -81,39 +101,34 @@ namespace WinDevCleaner
 
         public static void Row(string name, string text, ConsoleColor color = ConsoleColor.Gray)
         {
-            Line("    " + name.PadRight(20) + " " + text, color);
+            Line("    " + name.PadRight(NameWidth) + " " + text, color);
         }
 
-        /// <summary>A long list of names, on as many lines as needed.</summary>
-        public static void Names(string title, IEnumerable<string> names, ConsoleColor color = ConsoleColor.Gray)
-        {
-            string line = "";
-            foreach (string name in names)
-            {
-                if (line != "" && line.Length + name.Length > 82) { Row(title, line + ",", color); title = ""; line = ""; }
-                line += (line == "" ? "" : ", ") + name;
-            }
-            if (line != "") Row(title, line, color);
-        }
-
-        /// <summary>Returns null when there is no keyboard. Callers treat that as "no", so nothing is deleted.</summary>
+        /// <summary>Returns what was typed, or null for Esc and when there is no keyboard. Callers treat that as "no", so nothing is deleted.</summary>
         public static string Ask(string question)
         {
+            EndBusy();
             Console.Write("  " + question + " ");
-            string answer = Console.ReadLine()?.Trim();
-            if (answer == null) Console.WriteLine();
+            string answer = HasKeyboard ? Type() : Console.ReadLine()?.Trim();
+            Console.WriteLine();
 
             // Only expected answers go into the log, because someone could paste a password here by mistake.
-            bool expected = new[] { "1", "2", "3", "y", "yes", "n", "no", "ALL", "DELETE" }.Contains(answer, StringComparer.OrdinalIgnoreCase);
-            Log.Add("  " + question + " " + (answer == null ? "(no keyboard)" : answer == "" ? "(Enter)" : expected ? answer : "(something else)"));
+            Log.Add("  " + question + " " + (answer == null ? "(no)" : answer == "" ? "(Enter)" : Is(answer, "DELETE") ? answer : "(something else)"));
             return answer;
         }
 
-        public static bool Yes(string question, bool enterMeansYes = false)
+        /// <summary>Like Console.ReadLine, but Esc works too.</summary>
+        static string Type()
         {
-            string answer = Ask(question + (enterMeansYes ? " [Y/n]" : " [y/N]"));
-            if (answer == "") return enterMeansYes;
-            return Is(answer, "y") || Is(answer, "yes");
+            string text = "";
+            while (true)
+            {
+                var key = Console.ReadKey(true);
+                if (key.Key == ConsoleKey.Escape) return null;
+                if (key.Key == ConsoleKey.Enter) return text.Trim();
+                if (key.Key == ConsoleKey.Backspace && text != "") { text = text.Substring(0, text.Length - 1); Console.Write("\b \b"); }
+                else if (!char.IsControl(key.KeyChar) && text.Length < 40) { text += key.KeyChar; Console.Write(key.KeyChar); }
+            }
         }
 
         public static bool Is(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -195,10 +210,10 @@ namespace WinDevCleaner
             }
         }
 
-        public static long Size(string folder)
+        public static long Size(string folder, Func<bool> stop = null)
         {
             const FileAttributes OnlyInTheCloud = (FileAttributes)0x400000;     // for example OneDrive files that are not on this PC
-            return FilesBelow(folder).Where(f => (f.Attributes & OnlyInTheCloud) == 0).Sum(f => f.Length);
+            return FilesBelow(folder).TakeWhile(f => stop == null || !stop()).Where(f => (f.Attributes & OnlyInTheCloud) == 0).Sum(f => f.Length);
         }
 
         public static long FileSize(string path)
@@ -265,6 +280,23 @@ namespace WinDevCleaner
                 RemoveIfEmpty(item.FullName);       // for a link this removes the link, not what it points to
             }
         }
+
+        /// <summary>
+        /// Deletes a cache as a whole or not at all. It is renamed first: Windows refuses that when a file inside is open,
+        /// so a cache in use is never half deleted.
+        /// </summary>
+        public static void DeleteWhole(string folder, Tally tally)
+        {
+            string old = folder + Leftover;
+            if (Directory.Exists(old)) Delete(old, tally);          // from a run that was stopped halfway
+            if (!Directory.Exists(folder)) return;
+            if (IsLink(new DirectoryInfo(Long(folder)))) { Delete(folder, tally); return; }
+            try { Directory.Move(Long(folder), Long(old)); }
+            catch (Exception e) when (IsFileProblem(e)) { tally.Skipped++; return; }
+            Delete(old, tally);
+        }
+
+        public const string Leftover = ".del-tmp";
 
         public static bool RemoveIfEmpty(string folder)
         {
@@ -406,14 +438,14 @@ namespace WinDevCleaner
 
         Database(IntPtr handle) { this.handle = handle; }
 
-        /// <summary>Null when the file cannot be opened.</summary>
-        public static Database Open(string path, bool readOnly = false)
+        /// <summary>Null when the file cannot be opened. Waits up to 3 seconds when another program is writing to it.</summary>
+        public static Database Open(string path, bool readOnly = false, int wait = 3000)
         {
             try
             {
                 int code = sqlite3_open_v2(Text(path), out IntPtr handle, readOnly ? 1 : 2, IntPtr.Zero);
                 if (code != 0) { sqlite3_close(handle); return null; }
-                sqlite3_busy_timeout(handle, 3000);
+                sqlite3_busy_timeout(handle, wait);
                 return new Database(handle);
             }
             catch (DllNotFoundException) { return null; }       // very old Windows
@@ -446,6 +478,47 @@ namespace WinDevCleaner
             return rows;
         }
 
+        /// <summary>Goes through every row of a query that returns a number and a text, without keeping them in memory. The text is given as bytes.</summary>
+        public bool Scan(string sql, Action<long, byte[], int, bool> row)
+        {
+            const int Row = 100, Done = 101, Blob = 4;
+            if (sqlite3_prepare_v2(handle, Text(sql), -1, out IntPtr query, IntPtr.Zero) != 0) return false;
+            var data = new byte[1 << 16];
+            int code;
+            while ((code = sqlite3_step(query)) == Row)
+            {
+                bool isBlob = sqlite3_column_type(query, 1) == Blob;
+                IntPtr text = isBlob ? sqlite3_column_blob(query, 1) : sqlite3_column_text(query, 1);
+                int length = sqlite3_column_bytes(query, 1);
+                if (text == IntPtr.Zero || length == 0) continue;
+                if (data.Length < length) data = new byte[length + (length >> 1)];
+                Marshal.Copy(text, data, 0, length);
+                row(sqlite3_column_int64(query, 0), data, length, isBlob);
+            }
+            sqlite3_finalize(query);
+            return code == Done;
+        }
+
+        /// <summary>Writes a text into one place of a table. True when it worked.</summary>
+        public bool Set(string table, string column, long row, byte[] text, bool isBlob)
+        {
+            const int Done = 101;
+            if (sqlite3_prepare_v2(handle, Text("UPDATE " + table + " SET " + column + " = ?1 WHERE rowid = " + row), -1, out IntPtr query, IntPtr.Zero) != 0) return false;
+            var copy = new IntPtr(-1);      // SQLite makes a copy of the text
+            bool good = (isBlob ? sqlite3_bind_blob(query, 1, text, text.Length, copy) : sqlite3_bind_text(query, 1, text, text.Length, copy)) == 0 && sqlite3_step(query) == Done;
+            return sqlite3_finalize(query) == 0 && good;
+        }
+
+        /// <summary>Every table with its columns that can contain text, already in quotes.</summary>
+        public List<KeyValuePair<string, string>> TextColumns()
+        {
+            var all = new List<KeyValuePair<string, string>>();
+            foreach (var table in Texts("SELECT 0, name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE '%WITHOUT ROWID%' AND sql NOT LIKE '%VIRTUAL TABLE%'"))
+                foreach (var column in Texts("SELECT 0, name FROM pragma_table_info('" + table.Value.Replace("'", "''") + "') WHERE type LIKE '%CHAR%' OR type LIKE '%TEXT%' OR type LIKE '%JSON%'"))
+                    all.Add(new KeyValuePair<string, string>("\"" + table.Value.Replace("\"", "\"\"") + "\"", "\"" + column.Value.Replace("\"", "\"\"") + "\""));
+            return all;
+        }
+
         public void Dispose() => sqlite3_close(handle);
 
         static byte[] Text(string value) => Encoding.UTF8.GetBytes(value + "\0");
@@ -459,6 +532,12 @@ namespace WinDevCleaner
         [DllImport("winsqlite3.dll")] static extern int sqlite3_column_int(IntPtr query, int column);
         [DllImport("winsqlite3.dll")] static extern long sqlite3_column_int64(IntPtr query, int column);
         [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_text16(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_text(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_blob(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_column_bytes(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_column_type(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_bind_text(IntPtr query, int number, byte[] text, int length, IntPtr free);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_bind_blob(IntPtr query, int number, byte[] data, int length, IntPtr free);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_finalize(IntPtr query);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_close(IntPtr db);
     }

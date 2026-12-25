@@ -65,8 +65,42 @@ namespace WinDevCleaner
             "|(?-i:" + Formats + @"|sk-[A-Za-z0-9_-]{16,})|-----BEGIN [A-Z ]*PRIVATE KEY|://[^/\s:@""\\]+:[^/\s@""\\]+@",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+        // Every rule above needs one of these. Looking for them first is much faster than the rules themselves.
+        static readonly string[] Hints = { "key", "secret", "token", "passw", "pwd", "pass", "bearer", "authoriz", "_pat", "auth", "BEGIN", "sk-", "8Q~" };
+
         /// <summary>For text that people typed. Rather one prompt too many than a key that stays.</summary>
-        public static bool InPrompt(string text) => inPrompt.IsMatch(text);
+        public static bool InPrompt(string text)
+        {
+            bool mayBe = Hints.Any(h => text.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0) || text.IndexOf("://", StringComparison.Ordinal) >= 0 && text.IndexOf('@') >= 0;
+            for (int i = 2; i < text.Length && !mayBe; i++) mayBe = text[i] < 128 && text[i - 1] < 128 && text[i - 2] < 128 && beginning[text[i - 2] << 16 | text[i - 1] << 8 | text[i]];
+            return mayBe && inPrompt.IsMatch(text);
+        }
+
+        /// <summary>Empties a named block such as "ConnectCache" { ... }, the way Steam writes its settings.</summary>
+        public static string EmptyBlock(string text, string name) => Regex.Replace(text, "(\"" + Regex.Escape(name) + "\"\\s*\\{)[^{}\"]*\"[^{}]*(\\})", "$1$2");
+
+        // ---------------------------------------------------------------- .env files of projects
+
+        static readonly Regex envLine = new Regex(@"^([ \t]*(?:export[ \t]+|set[ \t]+)?([A-Za-z0-9_.-]+)[ \t]*=[ \t]*)(""[^""\r\n]*""|'[^'\r\n]*'|[^\s#][^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?\r?)$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        static readonly Regex isPassword = new Regex("(SECRET|PASSWORD|PASSWD|PASS|PWD|PASSPHRASE|CREDENTIALS?|SECRET_KEY_BASE)(_?[0-9]+)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // The word can be at the end (STRIPE_API_KEY), at the beginning (API_KEY_DEEPL) or before "ID" (AWS_ACCESS_KEY_ID).
+        static readonly Regex isKey = new Regex("(KEY|TOKEN|PAT|SALT|AUTH|DSN)(_?(ID|[0-9]+))?$|^(API_?KEY|ACCESS_?KEY|SECRET_?KEY|AUTH_?TOKEN|ACCESS_?TOKEN|TOKEN)_|_(API_?KEY|ACCESS_?KEY|SECRET_?KEY|TOKEN|SECRET|PASSWORD)_", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex isPublic = new Regex("PUBLIC|PUBLISHABLE|CLIENT_?ID|TENANT|(^|_)(USER|USERNAME|NAME|EMAIL|REGION|ENDPOINT|URL|HOST|PATH|FILE|DIR|TTL|EXPIR\\w*|ALGORITHM|HEADER|PREFIX|TYPE|MODE|LENGTH)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex isReference = new Regex(@"^([$%{<]|https?://|[A-Za-z]:[\\/]|[./~]|(true|false|null|none|[0-9.]+)$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex inUrl = new Regex(@"(://[^/\s:@""']*:)[^/\s@""'$%{<][^/\s@""']*@", RegexOptions.CultureInvariant);
+
+        /// <summary>Returns the text of an .env file with every key emptied. Names, comments and all other values stay.</summary>
+        public static string EmptyEnv(string text)
+        {
+            text = envLine.Replace(text, m =>
+            {
+                string name = m.Groups[2].Value, whole = m.Groups[3].Value, value = whole.Trim('"', '\'');
+                if (value.Length < 4 || isPublic.IsMatch(name) || isReference.IsMatch(value)) return m.Value;
+                bool isSecret = isPassword.IsMatch(name) || isKey.IsMatch(name) && (value.Length >= 16 || value.Any(char.IsDigit) && value.Any(char.IsLetter) && value.Length >= 8);
+                return isSecret ? m.Groups[1].Value + (whole[0] == '"' ? "\"\"" : whole[0] == '\'' ? "''" : "") + m.Groups[4].Value : m.Value;
+            });
+            return EmptyCertain(inUrl.Replace(text, "$1@"));
+        }
 
         static readonly Regex notAKey = new Regex(@"[:=]\s*(null|true|false|none|~|\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

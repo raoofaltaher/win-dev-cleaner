@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -17,101 +16,161 @@ namespace WinDevCleaner
     {
         public string Tool, Place;
 
-        /// <summary>Found by its content only, in a program this app does not know. Has a question of its own.</summary>
-        public bool Unknown;
+        /// <summary>An app with a window, not a command-line tool.</summary>
+        public bool IsApp;
 
-        /// <summary>Removes the login. Returns null when that worked, otherwise the reason why not.</summary>
+        /// <summary>Keys that people typed into the settings themselves, for example for MCP servers.</summary>
+        public bool IsApiKey;
+
+        /// <summary>Found by its content only, in a program that is not in the table.</summary>
+        public bool IsUnknown;
+
+        /// <summary>An app found by how it is built. Only its cookies are removed, because its other data can contain notes or drafts.</summary>
+        public bool OnlyCookies;
+
+        /// <summary>Files or folders that an open program can hold.</summary>
+        public string[] Held;
+
+        /// <summary>Removes the login. Returns null when that worked, otherwise the reason why not. No function when the app can only say where it is.</summary>
         public Func<string> Remove;
     }
 
     /// <summary>
     /// Finds the saved logins of command-line tools, editors and apps. It does not ask which programs are installed: it looks for the logins
-    /// themselves, so it also finds what an uninstalled program left behind. Known programs are listed in logins.txt.
+    /// themselves, so it does not matter how a program was installed, and it also finds what an uninstalled program left behind.
     /// </summary>
     static class Logins
     {
-        public const string InUse = "is open. Close it and run this again";
+        const string InUse = "is open. Close it and run this again";
 
-        sealed class Line { public string Tool, Action, Where; public string[] Places => Where.Split(',').Select(p => p.Trim()).ToArray(); }
+        // ---------------------------------------------------------------- the lines of the list
 
-        static readonly List<Line> table = ReadTable();
-
-        static List<Line> ReadTable()
+        public static IEnumerable<Item> Items()
         {
-            using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("logins.txt")))
-                return reader.ReadToEnd().Split('\n').Select(l => l.Trim()).Where(l => l != "" && l[0] != '#').Select(l => l.Split(new[] { '|' }, 3))
-                    .Select(p => new Line { Tool = p[0].Trim(), Action = p[1].Trim(), Where = p[2].Trim() }).ToList();
+            var all = Find();
+            foreach (var tool in all.GroupBy(l => l.Tool, StringComparer.OrdinalIgnoreCase).Where(g => g.Any(l => !l.IsUnknown)).OrderBy(g => { int i = Table.Lines.FindIndex(l => Ui.Is(l.Tool, g.Key)); return i < 0 ? int.MaxValue : i; }).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+                yield return ForTool(tool.Key, tool.ToList());
+
+            var windows = WindowsEntries(known: false);
+            if (windows.Count > 0) yield return ForUnknown(Groups.Apps, "Other Windows logins", windows, "remove them", "Removes them from the Windows Credential Manager.", "login");
+
+            foreach (var item in Variables()) yield return item;
+
+            foreach (var tool in all.GroupBy(l => l.Tool, StringComparer.OrdinalIgnoreCase).Where(g => g.All(l => l.IsUnknown)).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+                yield return ForUnknown(Groups.Others, tool.Key, tool.ToList(), "empty the keys", "Empties what looks like a key in its settings, and covers it with **** in its other files.", "place");
+
+            foreach (var line in Table.With("keep").Where(l => l.Places.SelectMany(Table.Expand).Any(p => File.Exists(p) || Disk.FilesBelow(p).Any())).Concat(WindowsLogins.All().Any(t => IsMatch("keep-windows", t.Name, "Password managers")) ? Table.With("keep-windows").Where(l => l.Tool == "Password managers") : new Table.Line[0])
+                .GroupBy(l => l.Tool).Select(g => g.First()))
+                yield return new Item { Group = Groups.Locked, Name = line.Tool, Locked = Table.Text(line.Tool, "why") ?? "Without it, you could lose access to something for good." };
         }
 
-        /// <summary>The lines of the table that also count inside Linux: "D" deletes, "K" empties the keys, "S" does that in a script.</summary>
-        public static string ForLinux => string.Join("\n", table.Where(l => l.Action == "delete" || l.Action == "keys" || l.Action == "script")
-            .SelectMany(l => l.Places.Where(p => p.StartsWith("~/") && !p.Contains("Documents")).Select(p => char.ToUpperInvariant(l.Action[0]) + "|" + l.Tool + "|" + p.Substring(2))));
+        static Item ForTool(string tool, List<Login> own)
+        {
+            own = own.Where(l => l.Remove != null).ToList();
+            var logins = own.Where(l => !l.IsApiKey && !l.IsUnknown).ToList();
+            var keys = own.Where(l => l.IsApiKey || l.IsUnknown).ToList();
+            bool onlyCookies = logins.Count > 0 && logins.All(l => l.OnlyCookies), isGuess = keys.All(l => l.IsUnknown), isApp = Table.Lines.FirstOrDefault(l => Ui.Is(l.Tool, tool))?.IsApp ?? own.Any(l => l.IsApp);
+            string lost = Table.Text(tool, "lost");
+            var choices = new List<Choice>();
+            if (logins.Count > 0)
+                choices.Add(new Choice
+                {
+                    Name = Table.Text(tool, "name") ?? (onlyCookies ? "cookies only" : keys.Count > 0 ? "login only" : "sign out"), Lost = lost,
+                    Text = Table.Text(tool, "about") ?? (onlyCookies ? "Removes its cookies. If it still opens afterwards, sign out inside the app."
+                        : keys.Count > 0 ? "Signs you out. API keys that you entered in the settings yourself stay." : "Removes the saved login. You log in again when you need it."),
+                    Clean = () => Remove(logins), Rest = () => logins.Select(l => l.Place),
+                });
+            if (keys.Count > 0)
+                choices.Add(new Choice
+                {
+                    Name = logins.Count == 0 ? "empty the API keys" : onlyCookies ? "cookies + keys" : "login + API keys",
+                    Lost = isGuess ? "They cannot be restored, and a program can need such a key to read its own data." : "The keys cannot be restored. Save the ones you still need first.",
+                    Text = (logins.Count > 0 ? "Also empties" : "Empties") + (isGuess ? " what looks like a key in its files." : " the API keys in its settings, for example the keys of MCP servers."),
+                    Clean = () => Remove(own), Rest = () => own.Select(l => l.Place),
+                });
+            // Some programs write their login again when they close, so they have to be closed before.
+            string program = Table.Text(tool, "process");
+            Func<bool> isRunning = () => program != null && !Places.Testing && Process.GetProcessesByName(program).Length > 0;
+            foreach (var choice in choices)
+            {
+                var clean = choice.Clean;
+                choice.Clean = () => isRunning() ? Outcome.Warning("is open, so nothing was changed. Close it and run this again") : clean();
+            }
+            string found = logins.Count == 0 ? "API keys" : onlyCookies ? "cookies" : Ui.Count(logins.Count, "login");
+            return new Item
+            {
+                Group = isApp ? Groups.Apps : Groups.Tools, Name = tool, Found = found, Choices = choices.ToArray(), Stays = Table.Text(tool, "stays") ?? (isApp ? "settings and your files" : "all other settings"),
+                Detail = found + (logins.Count > 0 && keys.Count > 0 ? ", and API keys in " + Ui.Count(keys.Count, "file") : ""), Files = () => own.Where(l => l.Held != null).SelectMany(l => l.Held),
+                CloseFirst = () => isRunning() ? tool : null,
+            };
+        }
+
+        static Item ForUnknown(string group, string name, List<Login> own, string action, string text, string word)
+        {
+            var can = own.Where(l => l.Remove != null).ToList();
+            var choices = new List<Choice> { new Choice { Name = "only list them", Text = "Shows where they are. Nothing is changed.",
+                Clean = () => new Outcome { Text = "nothing changed, " + Ui.Count(own.Count, word) + ":", More = own.Select(l => l.Place + (l.Remove == null ? "  (in a database, sign out inside the program)" : "")).Distinct() } } };
+            if (can.Count > 0) choices.Add(new Choice { Name = action, Text = text, Lost = "They cannot be restored, and a program can need them to read its own data.", Clean = () => Remove(can), Rest = () => can.Select(l => l.Place) });
+            return new Item { Group = group, Name = name, Found = Ui.Count(own.Count, word), Detail = Ui.Count(own.Count, word) + (group == Groups.Others ? " with something that looks like a key" : " of programs that are not known by name"), Stays = "all other files and settings",
+                Choices = choices.ToArray(), Files = () => own.Where(l => l.Held != null).SelectMany(l => l.Held) };
+        }
+
+        static Outcome Remove(List<Login> own)
+        {
+            var problems = new List<string>();
+            foreach (var login in own)
+            {
+                try { string problem = login.Remove(); if (problem != null) problems.Add(problem); }
+                catch (Exception e) { Log.Add("    " + e); problems.Add(login.Place + ": " + e.Message.Split('\r', '\n')[0]); }
+            }
+            int good = own.Count - problems.Count;
+            string text = (good > 0 ? "removed" + (good > 1 ? " from " + good + " places" : "") : "") + (good > 0 && problems.Count > 0 ? ", but it " : "") + string.Join(", ", problems.Distinct());
+            return problems.Count > 0 ? Outcome.Warning(text) : text;
+        }
 
         // ---------------------------------------------------------------- looking
 
-        /// <summary>Everything that is saved right now. Looking again after the cleaning shows what is left.</summary>
-        public static List<Login> Find()
+        /// <summary>Every login that is saved right now.</summary>
+        static List<Login> Find()
         {
             var all = new List<Login>();
             var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);       // files that are already covered
-            foreach (var line in table)
+            foreach (var line in Table.Lines)
             {
                 switch (line.Action)
                 {
-                    case "delete": foreach (string p in line.Places.SelectMany(Expand)) AddFile(all, known, line.Tool, p); break;
-                    case "keys": foreach (string p in line.Places.SelectMany(Expand)) AddSettings(all, known, line.Tool, p, Keys.Empty); break;
-                    case "script": foreach (string p in line.Places.SelectMany(Expand)) AddSettings(all, known, line.Tool, p, Keys.EmptyScript); break;
-                    case "session": foreach (string p in line.Places.SelectMany(Expand)) AddSession(all, known, line.Tool, p, true); break;
-                    case "rows": AddRows(all, line); break;
+                    case "delete": foreach (string p in line.Places.SelectMany(Table.Expand)) AddFile(all, known, line, p); break;
+                    case "keys": case "apikeys": foreach (string p in line.Places.SelectMany(Table.Expand)) AddSettings(all, known, line, p, Keys.Empty); break;
+                    case "script": foreach (string p in line.Places.SelectMany(Table.Expand)) AddSettings(all, known, line, p, Keys.EmptyScript); break;
+                    case "block": foreach (string p in Table.Expand(line.Where.Split('>')[0].Trim())) AddSettings(all, known, line, p, t => Keys.EmptyBlock(t, line.Where.Split('>')[1].Trim())); break;
+                    case "session": foreach (string p in line.Places.SelectMany(Table.Expand)) AddSession(all, known, line.Tool, p, true); break;
+                    case "rows": AddRows(all, line); foreach (string p in Table.Expand(line.Where.Split('>')[0].Trim())) known.Add(p); break;
                     case "registry": AddRegistry(all, line); break;
-                    case "keep": foreach (string p in line.Places.SelectMany(Expand)) known.Add(p); break;
+                    case "commands": foreach (string p in Table.Expand(line.Where.Split('>')[0].Trim())) known.Add(p); break;
+                    case "keep": case "own": case "prompts": case "typed": case "chats": case "copies": foreach (string p in line.Places.SelectMany(Table.Expand)) known.Add(p); break;
                 }
             }
             AddEditors(all);
-            AddVariables(all);
-            AddWindows(all);
+            all.AddRange(WindowsEntries(known: true));
+            AddLinux(all);
             Search(all, known);
             return all;
         }
 
-        /// <summary>Things that are never touched, because deleting them would lose something for good.</summary>
-        public static List<string> Kept()
-        {
-            var kept = table.Where(l => l.Action == "keep" && l.Places.SelectMany(Expand).Any(p => File.Exists(p) || Disk.FilesBelow(p).Any(f => !Regex.IsMatch(f.Name, @"\.pub$|^(known_hosts|config|authorized_keys)")))).Select(l => l.Tool).ToList();
-            if (WindowsLogins.All().Any(t => IsMatch("keep-windows", t.Name, "Password managers"))) kept.Add("Password managers");
-            return kept.Distinct().ToList();
-        }
+        public static string Short(string path) => path.StartsWith(Places.Home, StringComparison.OrdinalIgnoreCase) ? "~" + path.Substring(Places.Home.Length) : path;
 
-        /// <summary>The files and folders on this PC that a place in the table stands for.</summary>
-        static List<string> Expand(string place)
-        {
-            string root = null;
-            foreach (var start in new[] { new[] { "~/", Places.Home }, new[] { "%APPDATA%/", Places.Roaming }, new[] { "%LOCALAPPDATA%/", Places.Local },
-                                          new[] { "%ProgramFiles(x86)%/", Places.ProgramFiles + " (x86)" } })
-                if (place.StartsWith(start[0])) { root = start[1]; place = place.Substring(start[0].Length); }
-            if (root == null) throw new FormatException("logins.txt: " + place);
-
-            IEnumerable<string> found = new[] { root };
-            foreach (string part in place.Split('/'))
-                found = part.Contains("*")
-                    ? found.SelectMany(f => Disk.Children(f).Where(c => Like(part, Path.GetFileName(c))))
-                    : found.Select(f => Path.Combine(f, part));
-            return found.Where(f => File.Exists(f) || Directory.Exists(f)).ToList();
-        }
-
-        static bool Like(string pattern, string text) => Regex.IsMatch(text, "^" + Regex.Escape(pattern).Replace("\\*", ".*") + "$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
-
-        static string Short(string path) => path.StartsWith(Places.Home, StringComparison.OrdinalIgnoreCase) ? "~" + path.Substring(Places.Home.Length) : path;
+        /// <summary>One line of the table can stand for several editors.</summary>
+        static string NameOf(Table.Line line, string path) => line.Tool == "VS Code and similar" ? Table.EditorName(path.Substring(Places.Roaming.Length + 1).Split('\\')[0]) : line.Tool;
 
         // ---------------------------------------------------------------- files
 
-        static void AddFile(List<Login> all, HashSet<string> known, string tool, string path)
+        static void AddFile(List<Login> all, HashSet<string> known, Table.Line line, string path)
         {
             known.Add(path);
             string real = Disk.Plain(Disk.RealPath(path) ?? path);      // several profiles can share one file with a link
             if (!known.Add(real) && real != path) return;
             if (File.Exists(real) ? Disk.FileSize(real) == 0 : !Disk.FilesBelow(real).Any()) return;
-            all.Add(new Login { Tool = tool, Place = Short(path), Remove = () =>
+            all.Add(new Login { Tool = line.Tool, Place = Short(path), IsApp = line.IsApp, Held = line.IsApp ? new[] { real } : null, Remove = () =>
             {
                 var tally = new Tally();
                 Disk.Delete(real, tally);
@@ -120,18 +179,18 @@ namespace WinDevCleaner
             } });
         }
 
-        static void AddSettings(List<Login> all, HashSet<string> known, string tool, string path, Func<string, string> empty)
+        static void AddSettings(List<Login> all, HashSet<string> known, Table.Line line, string path, Func<string, string> empty)
         {
             known.Add(path);
             string real = Disk.Plain(Disk.RealPath(path) ?? path);
             if (!known.Add(real) && real != path) return;
             string text = Read(real, 20 << 20);
             if (text == null || empty(text) == text) return;
-            all.Add(new Login { Tool = tool, Place = Short(path), Remove = () => Change(real, empty) });
+            all.Add(new Login { Tool = NameOf(line, path), Place = Short(path), IsApp = line.IsApp, IsApiKey = line.Action == "apikeys", Remove = () => Change(real, empty) });
         }
 
         /// <summary>One byte becomes one character, so every byte that is not a key stays exactly the same. Null when the file is too big or in use.</summary>
-        static string Read(string path, long limit)
+        public static string Read(string path, long limit)
         {
             try
             {
@@ -148,37 +207,24 @@ namespace WinDevCleaner
 
         static readonly Encoding Bytes = Encoding.GetEncoding(28591);
 
-        static string Change(string path, Func<string, string> change)
+        public static string Change(string path, Func<string, string> change)
         {
-            try
-            {
-                using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
-                {
-                    var data = new MemoryStream((int)file.Length);
-                    file.CopyTo(data);
-                    byte[] changed = Bytes.GetBytes(change(Bytes.GetString(data.ToArray())));
-                    file.Position = 0;
-                    file.Write(changed, 0, changed.Length);
-                    file.SetLength(changed.Length);
-                    file.Flush(true);
-                    return null;
-                }
-            }
+            try { Terminals.Rewrite(path, data => Bytes.GetBytes(change(Bytes.GetString(data)))); return null; }
             catch (UnauthorizedAccessException) { return "is protected against changes"; }
             catch (Exception e) when (Disk.IsFileProblem(e)) { return InUse; }
         }
 
         // ---------------------------------------------------------------- databases and editors
 
-        static void AddRows(List<Login> all, Line line)
+        static void AddRows(List<Login> all, Table.Line line)
         {
             string[] parts = line.Where.Split('>');
-            foreach (string path in Expand(parts[0].Trim()))
+            foreach (string path in Table.Expand(parts[0].Trim()))
             {
                 var tables = parts[1].Split(',').Select(t => t.Trim()).ToList();
                 using (var db = Database.Open(path, readOnly: true))
                     if (db != null) tables = tables.Where(t => db.Number("SELECT count(*) FROM " + t) > 0).ToList();
-                if (tables.Count > 0) all.Add(new Login { Tool = line.Tool, Place = Short(path), Remove = () => DeleteRows(path, tables) });
+                if (tables.Count > 0) all.Add(new Login { Tool = line.Tool, Place = Short(path), IsApp = line.IsApp, Remove = () => DeleteRows(path, tables) });
             }
         }
 
@@ -205,7 +251,7 @@ namespace WinDevCleaner
                     if (!File.Exists(path)) continue;
                     using (var db = Database.Open(path, readOnly: true))
                         if (db == null || db.Number("SELECT count(*) FROM " + EditorLogins) == 0) continue;
-                    all.Add(new Login { Tool = program == "Code" ? "VS Code" : program, Place = Short(Disk.Plain(path)), Remove = () =>
+                    all.Add(new Login { Tool = Table.EditorName(program), Place = Short(Disk.Plain(path)), IsApp = true, Remove = () =>
                         Process.GetProcessesByName(program).Length > 0 ? InUse : DeleteRows(path, new[] { EditorLogins }) });
                 }
         }
@@ -213,25 +259,40 @@ namespace WinDevCleaner
         // ---------------------------------------------------------------- Windows: variables, registry, Credential Manager
 
         // The test uses keys of its own, so it never touches the settings of the person who runs it.
-        static readonly string Root = Places.Testing ? @"Software\WinDevCleanerTest\" : "";
+        static readonly string Root = Places.Testing ? @"Software\WinDevCleanerTest" + Places.TestNumber + "\\" : "";
 
-        static void AddVariables(List<Login> all)
+        static IEnumerable<Item> Variables()
         {
-            using (var key = Registry.CurrentUser.OpenSubKey(Root + "Environment"))
+            foreach (var item in Variables(Registry.CurrentUser, Root + "Environment", "a variable in Windows that contains a key")) yield return item;
+            if (!Places.Testing) foreach (var item in Variables(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "a variable for all users of this PC that contains a key")) yield return item;
+        }
+
+        static List<Item> Variables(RegistryKey root, string path, string about)
+        {
+            var items = new List<Item>();
+            using (var key = root.OpenSubKey(path))
                 foreach (string name in key?.GetValueNames() ?? new string[0])
                 {
                     string value = key.GetValue(name) as string ?? "";
                     bool named = Regex.IsMatch(name, "(KEY|TOKEN|SECRET|PASSW(OR)?D|_PAT|CREDENTIALS?)$", RegexOptions.IgnoreCase) && value.Length >= 8 && !Regex.IsMatch(value, @"^[A-Za-z]:\\|^\\\\|^%");
                     if (!named && !Keys.HasCertain(value)) continue;
-                    all.Add(new Login { Tool = "Windows variables", Place = name, Remove = () =>
+                    items.Add(new Item { Group = Groups.Variables, Name = name, Found = "Windows", Detail = about, Choices = new[] { new Choice
                     {
-                        using (var open = Registry.CurrentUser.OpenSubKey(Root + "Environment", true)) open.DeleteValue(name, false);
-                        return null;
-                    } });
+                        Name = "remove", Text = "Removes this variable from Windows. Programs that use it stop working until you set it again.", Lost = "The value cannot be restored. Save it first if you still need it.",
+                        Clean = () =>
+                        {
+                            try { using (var open = root.OpenSubKey(path, true)) open.DeleteValue(name, false); }
+                            catch (Exception e) when (e is System.Security.SecurityException || e is UnauthorizedAccessException) { return Outcome.Warning("needs an administrator. Right-click the app and choose \"Run as administrator\""); }
+                            WindowsLogins.HaveVariablesChanged = true;
+                            return "removed";
+                        },
+                        Rest = () => new[] { name },
+                    } } });
                 }
+            return items;
         }
 
-        static void AddRegistry(List<Login> all, Line line)
+        static void AddRegistry(List<Login> all, Table.Line line)
         {
             string[] parts = line.Where.Split('>');
             IEnumerable<string> keys = new[] { Root.TrimEnd('\\') };
@@ -239,13 +300,13 @@ namespace WinDevCleaner
                 keys = keys.SelectMany(k =>
                 {
                     using (var key = Registry.CurrentUser.OpenSubKey(k))
-                        return (key?.GetSubKeyNames() ?? new string[0]).Where(n => Like(part, n)).Select(n => (k + "\\" + n).TrimStart('\\')).ToList();
+                        return (key?.GetSubKeyNames() ?? new string[0]).Where(n => Table.Like(part, n)).Select(n => (k + "\\" + n).TrimStart('\\')).ToList();
                 });
             foreach (string path in keys.ToList())
                 foreach (string name in parts[1].Split(',').Select(v => v.Trim()))
                 {
                     using (var key = Registry.CurrentUser.OpenSubKey(path)) if (key?.GetValue(name) == null) continue;
-                    all.Add(new Login { Tool = line.Tool, Place = Path.GetFileName(path), Remove = () =>
+                    all.Add(new Login { Tool = line.Tool, Place = "Registry: " + Path.GetFileName(path), IsApp = line.IsApp, Remove = () =>
                     {
                         using (var open = Registry.CurrentUser.OpenSubKey(path, true)) open.DeleteValue(name, false);
                         return null;
@@ -253,18 +314,50 @@ namespace WinDevCleaner
                 }
         }
 
-        static bool IsMatch(string action, string target, string tool = null) =>
-            table.Any(l => l.Action == action && (tool == null || l.Tool == tool) && l.Places.Any(p => Like(p, target)));
+        static bool IsMatch(string action, string target, string tool = null) => Table.With(action).Any(l => (tool == null || l.Tool == tool) && l.Places.Any(p => Table.Like(p, target)));
 
-        static void AddWindows(List<Login> all)
+        static List<Login> WindowsEntries(bool known)
         {
-            foreach (var entry in WindowsLogins.All())
+            var found = new List<Login>();
+            foreach (var entry in WindowsLogins.All().Where(e => !IsMatch("keep-windows", e.Name)))
             {
-                if (IsMatch("keep-windows", entry.Name)) continue;
-                var line = table.FirstOrDefault(l => l.Action == "windows" && l.Places.Any(p => Like(p, entry.Name)));
+                var line = Table.With("windows").FirstOrDefault(l => l.Places.Any(p => Table.Like(p, entry.Name)));
+                if (line != null != known) continue;
                 string name = Regex.Replace(entry.Name, @"[0-9A-Fa-f-]{24,}|[A-Za-z0-9_-]{40,}|[\w.+-]+@[\w-]+\.[\w.-]+", "...");      // no names of people in the log
-                all.Add(new Login { Tool = line?.Tool ?? "Windows logins", Place = name, Unknown = line == null, Remove = () => WindowsLogins.Remove(entry) ? null : "could not be removed" });
+                found.Add(new Login { Tool = line?.Tool, Place = "Credential Manager: " + name, IsApp = line?.IsApp ?? false, Remove = () => WindowsLogins.Remove(entry) ? null : "could not be removed" });
             }
+            return found;
+        }
+
+        // ---------------------------------------------------------------- Linux
+
+        static void AddLinux(List<Login> all)
+        {
+            var done = new HashSet<string>();
+            var keep = Table.With("keep", "own").SelectMany(l => l.Places).Where(p => p.StartsWith("~/")).Select(p => p.Substring(2)).ToList();
+            foreach (var file in Linux.Files.Where(f => "DKASPU".Contains(f.Kind)).OrderBy(f => f.Kind == "U"))
+            {
+                bool isNew = done.Add(file.Distro + file.Path);
+                if (file.Kind == "P" || !isNew) continue;
+                if (file.Kind == "D") { all.Add(new Login { Tool = file.Tool, Place = file.Place, Remove = () => Linux.Delete(file) }); continue; }
+                string text = Bytes.GetString(file.Data);
+                if (file.Kind != "U")
+                {
+                    Func<string, string> empty = file.Kind == "S" ? Keys.EmptyScript : Keys.Empty;
+                    if (empty(text) != text) all.Add(new Login { Tool = file.Tool, Place = file.Place, IsApiKey = file.Kind == "A", Remove = () => Linux.Change(file, data => Bytes.GetBytes(empty(Bytes.GetString(data)))) });
+                    continue;
+                }
+                string name = file.Below.Split('/').Last();
+                if (keep.Any(k => Table.Like(k, file.Below) || file.Below.StartsWith(k + "/")) || !IsSettings(name) || !Keys.HasCertain(text)) continue;
+                Add(all, file.Below, file.Place, LoginName.IsMatch(name), data => Linux.Change(file, d => Bytes.GetBytes(data(Bytes.GetString(d)))));
+            }
+        }
+
+        /// <summary>A settings file with something that is certainly a key. When its name says that it is a login, all keys in it go.</summary>
+        static void Add(ICollection<Login> all, string below, string place, bool isLogin, Func<Func<string, string>, string> change)
+        {
+            string tool = Table.ToolOf(below, out bool isKnown);
+            all.Add(new Login { Tool = tool, Place = place, IsUnknown = !isLogin && !isKnown, IsApiKey = !isLogin && isKnown, Remove = () => change(t => Keys.EmptyCertain(isLogin ? Keys.Empty(t) : t)) });
         }
 
         // ---------------------------------------------------------------- everything the table does not know
@@ -276,14 +369,14 @@ namespace WinDevCleaner
         /// An app that is built like a browser. Cookies can always go. The web storage of an app can also contain notes or drafts that exist
         /// nowhere else, so it is only removed for apps in the table.
         /// </summary>
-        static void AddSession(List<Login> all, HashSet<string> known, string tool, string folder, bool everything)
+        static void AddSession(ICollection<Login> all, HashSet<string> known, string tool, string folder, bool everything)
         {
             folder = Disk.Plain(folder);
-            if (!known.Add(folder)) return;
+            lock (known) if (!known.Add(folder + "|session")) return;
             var items = Cookies.Concat(everything ? WebStorage : new string[0]).Select(i => Path.Combine(folder, i)).Concat(File.Exists(Path.Combine(Path.GetDirectoryName(folder), "Local State")) ? new[] { Path.Combine(Path.GetDirectoryName(folder), "Snapshots") } : new string[0]).Where(i => File.Exists(i) || Directory.Exists(i)).ToList();
             bool used = everything && WebStorage.Any(i => Directory.Exists(Path.Combine(folder, i))) || items.Where(i => i.EndsWith("Cookies")).Any(HasCookies);
             if (!used) return;
-            all.Add(new Login { Tool = tool, Place = Short(folder), Remove = () =>
+            all.Add(new Login { Tool = tool, Place = Short(folder), IsApp = true, OnlyCookies = !everything, Held = items.ToArray(), Remove = () =>
             {
                 var tally = new Tally();
                 foreach (string item in items) Disk.Delete(item, tally);
@@ -293,22 +386,36 @@ namespace WinDevCleaner
 
         static bool HasCookies(string path)
         {
-            using (var db = Database.Open(path, readOnly: true)) return db == null || !db.Run("SELECT 1 FROM cookies LIMIT 1") || db.Number("SELECT count(*) FROM cookies") > 0;
+            using (var db = Database.Open(path, readOnly: true, wait: 200)) return db == null || !db.Run("SELECT 1 FROM cookies LIMIT 1") || db.Number("SELECT count(*) FROM cookies") > 0;
         }
 
+        /// <summary>Logs, histories, sessions and databases that the last search saw, with the name of their program. They are searched for keys afterwards.</summary>
+        public static List<KeyValuePair<string, string>> OtherFiles = new List<KeyValuePair<string, string>>();
+
+        static HashSet<string> Set(string names) => new HashSet<string>(names.Split(' ').Select(n => n.Replace('+', ' ')), StringComparer.OrdinalIgnoreCase);
+
         // Folders with program code, copies of other people's files, or millions of small files
-        static readonly HashSet<string> Boring = new HashSet<string>(("node_modules .git site-packages cache caches cacheddata cachedextensionvsixs code\u00A0cache gpucache cache2 logs log extensions extensions_cache " +
-            "package\u00A0cache crashdumps crashpad packages registry toolchains vendor dist models blobs programs user\u00A0data workspacestorage history projects sessions archived_sessions file-history " +
-            "plugins marketplaces skills worktrees component_crx_cache extensions_crx_cache service\u00A0worker indexeddb local\u00A0storage session\u00A0storage blob_storage videodecodestats optimizationguidepredictionmodels " +
-            "cachestorage webstorage inetcache aggmru wheels archive-v0 simple-v18 _npx _cacache content-v2 docker wsl python pyenv rustup go nvm volta conda miniconda3 anaconda3 pkgs envs lib libs include share bin doc docs locales resources assets themes icons fonts").Split(' ').Select(n => n.Replace('\u00A0', ' ')),
-            StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<string> Boring = Set("node_modules .git site-packages cache caches cacheddata cachedextensionvsixs code+cache gpucache cache2 extensions extensions_cache " +
+            "package+cache crashdumps crashpad packages registry toolchains vendor dist models blobs programs user+data workspacestorage " +
+            "plugins marketplaces skills worktrees component_crx_cache extensions_crx_cache service+worker indexeddb local+storage session+storage blob_storage videodecodestats optimizationguidepredictionmodels " +
+            "cachestorage webstorage inetcache aggmru wheels archive-v0 simple-v18 _npx _cacache content-v2 docker wsl python pyenv rustup go nvm volta conda miniconda3 anaconda3 pkgs envs lib libs include share bin doc docs locales resources assets themes icons fonts");
+
+        // Folders in which AI tools and other programs keep what was said or done. An unknown AI tool is found by the keys in here.
+        static readonly HashSet<string> Talks = Set("history projects sessions archived_sessions file-history conversations conversation chats chat threads transcripts messages logs log tasks checkpoints");
+
+        static readonly HashSet<string> SettingsFiles = Set(".json .jsonc .yml .yaml .toml .ini .cfg .conf .config .env .properties .xml .rc .cnf .plist .token .credentials");
+        static readonly HashSet<string> TextFiles = Set(".jsonl .ndjson .txt .md .log");
+        static readonly HashSet<string> DatabaseFiles = Set(".db .sqlite .sqlite3");
+
+        // Folders in which Windows keeps its own keys and data. Nothing in there is the login of a program, and nothing in there may change.
+        static readonly HashSet<string> PartsOfWindows = Set("Windows Protect Crypto Credentials SystemCertificates Vault Network TokenBroker OneAuth IdentityCache WindowsApps Windows+Defender Event+Viewer Internet+Explorer");
+
+        static bool IsPartOfWindows(string path) => PartsOfWindows.Contains(Path.GetFileName(path)) && Ui.Is(Path.GetFileName(Path.GetDirectoryName(path)), "Microsoft");
 
         static bool IsBoring(string folder) => Boring.Contains(folder) || folder.EndsWith("-cache", StringComparison.Ordinal) || folder == "go-build";
 
         /// <summary>The name of the file says what is in it, for example auth.json, credentials.json or mcp-secrets.env.</summary>
         static readonly Regex LoginName = new Regex(@"(^|[._-])(auth|oauth|credentials?|creds|tokens?|secrets?|login)([._-]|$)|\.env$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
-        static string Simple(string name) => Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9]|cli$", "");
 
         static bool IsSettings(string name)
         {
@@ -317,58 +424,82 @@ namespace WinDevCleaner
             return extension == "" || extension == name ? name[0] == '.' || LoginName.IsMatch(name) || name == "config" : SettingsFiles.Contains(extension);
         }
 
-        /// <summary>The program a path belongs to: the first folder after AppData or the home folder that is not a collection of many programs.</summary>
-        static string ToolOf(string path)
+        static bool IsText(string name, bool isTalk)
+        {
+            string extension = Path.GetExtension(name);
+            return TextFiles.Contains(extension) || isTalk && (extension == "" || SettingsFiles.Contains(extension)) || extension != name && (extension == "" || extension == ".json") && name.IndexOf("history", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>The path below AppData or the home folder, where the name of the program begins.</summary>
+        static string BelowStart(string path)
         {
             foreach (string root in new[] { Path.Combine(Places.Local, "Packages"), Places.Roaming, Places.Local, Places.Home })
-            {
-                if (!path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) continue;
-                var parts = path.Substring(root.Length + 1).Split('\\').SkipWhile(p => Regex.IsMatch(p, @"^(\.config|\.cache|\.local|share|state|xdg\.\w+)$")).ToList();
-                string name = Regex.Replace(Regex.Replace(parts.FirstOrDefault() ?? "", "_[a-z0-9]{13}$", ""), "^[0-9A-F]{8}[.]|^[.]", "");
-                return name == "Code" ? "VS Code" : table.FirstOrDefault(l => Simple(l.Tool) == Simple(name))?.Tool ?? name;
-            }
+                if (path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) return path.Substring(root.Length + 1);
             return path;
         }
 
-        static readonly HashSet<string> SettingsFiles = new HashSet<string>(new[] { ".json", ".jsonc", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".config", ".env", ".properties", ".xml", ".rc", ".cnf", ".plist", ".token", ".credentials" }, StringComparer.OrdinalIgnoreCase);
+        sealed class Folder { public string Path; public int Level; public bool IsTalk; }
 
-        /// <summary>Walks once through AppData and the hidden folders of the home folder, and finds app logins and settings files with keys.</summary>
+        /// <summary>
+        /// Walks once through AppData and the hidden folders of the home folder. Finds apps that are built like a browser and settings files with keys,
+        /// and remembers the logs, histories and sessions of all programs for later.
+        /// </summary>
         static void Search(List<Login> all, HashSet<string> known)
         {
             var starts = Disk.Folders(Places.Roaming).Concat(Disk.Folders(Places.Local)).Concat(Disk.Folders(Places.Home).Where(f => f.Name.StartsWith(".")))
                 .Concat(Disk.Folders(Path.Combine(Places.Local, "Packages"))).Concat(Disk.Folders(Path.Combine(Places.Local, "Temp"))).Select(f => Disk.Plain(f.FullName))
-                .Where(f => !Browsers.Owns(f) && !Regex.IsMatch(Path.GetFileName(f), @"^(MicrosoftWindows|Microsoft\.Windows)\.|^WindowsOobeAppHost$") && !(IsBoring(Path.GetFileName(f)) || f.EndsWith(@"\Temp", StringComparison.OrdinalIgnoreCase) || f.EndsWith(@"\claude", StringComparison.OrdinalIgnoreCase) && f.Contains(@"\Temp\"))).ToList();
-
+                .Where(f => !Browsers.Owns(f) && !Regex.IsMatch(Path.GetFileName(f), @"^(MicrosoftWindows|Microsoft\.Windows)\.|^WindowsOobeAppHost$") && !(IsBoring(Path.GetFileName(f)) || f.EndsWith(@"\Temp", StringComparison.OrdinalIgnoreCase)
+                    || f.EndsWith(@"\Win-Dev-Cleaner", StringComparison.OrdinalIgnoreCase) || f.EndsWith(@"\claude", StringComparison.OrdinalIgnoreCase) && f.Contains(@"\Temp\"))).ToList();
             var found = new ConcurrentBag<Login>();
+            var texts = new ConcurrentBag<string>();
+            bool isKnown(string path) { lock (known) return known.Contains(path); }
+
+            void look(FileInfo file, bool isTalk)
+            {
+                string path = Disk.Plain(file.FullName);
+                if (file.Length <= 20 || isKnown(path)) return;
+                if (!isTalk && file.Length < 512 << 10 && IsSettings(file.Name))
+                {
+                    string text = Read(path, 512 << 10);
+                    if (text == null || !Keys.HasCertain(text)) return;
+                    var one = new List<Login>();
+                    Add(one, BelowStart(path), Short(path), LoginName.IsMatch(file.Name), change => Change(path, change));
+                    found.Add(one[0]);
+                }
+                else if (file.Length < 200 << 20 && (IsText(file.Name, isTalk) || DatabaseFiles.Contains(file.Extension))) texts.Add(path);
+            }
+
+            // files such as .newtool.json directly in the home folder
+            foreach (var file in Disk.Files(Places.Home).Where(f => f.Name.StartsWith(".") && IsSettings(f.Name) && !Regex.IsMatch(f.Name, "history|histfile|lesshst|viminfo"))) look(file, false);
+
             Parallel.ForEach(starts, new ParallelOptions { MaxDegreeOfParallelism = 8 }, start =>
             {
-                                bool isTemp = start.StartsWith(Path.Combine(Places.Local, "Temp") + "\\", StringComparison.OrdinalIgnoreCase);
-                var todo = new Stack<KeyValuePair<string, int>>();
-                todo.Push(new KeyValuePair<string, int>(start, 0));
+                bool isTemp = start.StartsWith(Path.Combine(Places.Local, "Temp") + "\\", StringComparison.OrdinalIgnoreCase);
+                var todo = new Stack<Folder>();
+                todo.Push(new Folder { Path = start });
                 while (todo.Count > 0)
                 {
                     var next = todo.Pop();
-                    lock (known) if (Browsers.Owns(next.Key) || known.Contains(next.Key) && !File.Exists(Path.Combine(next.Key, "Preferences"))) continue;
-                    if (File.Exists(Path.Combine(next.Key, @"Network\Cookies")) || File.Exists(Path.Combine(next.Key, "Cookies")) && Path.GetFileName(next.Key) != "Network")
+                    if (Browsers.Owns(next.Path) || isKnown(next.Path)) continue;
+                    bool isBrowser = File.Exists(Path.Combine(next.Path, "Preferences"));
+                    if (File.Exists(Path.Combine(next.Path, @"Network\Cookies")) || File.Exists(Path.Combine(next.Path, "Cookies")) && Path.GetFileName(next.Path) != "Network")
                     {
                         var one = new List<Login>();
-                        lock (known) AddSession(one, known, isTemp ? "Browsers of other programs" : ToolOf(next.Key), next.Key, isTemp);
+                        AddSession(one, known, isTemp ? "Temporary browsers" : Table.ToolOf(BelowStart(next.Path) + "\\x", out _), next.Path, isTemp);
                         foreach (var login in one) found.Add(login);
                     }
-                    if (!isTemp && !File.Exists(Path.Combine(next.Key, "Preferences")))      // that is the inside of a browser
-                        foreach (var file in Disk.Files(next.Key).Where(f => f.Length > 20 && f.Length < 512 << 10 && IsSettings(f.Name)))
-                        {
-                            bool isLogin = LoginName.IsMatch(file.Name);
-                            string path = Disk.Plain(file.FullName);
-                            lock (known) if (known.Contains(path)) continue;
-                            string text = Read(path, 512 << 10);
-                            if (text != null && Keys.HasCertain(text)) 
-                                found.Add(new Login { Tool = ToolOf(path), Place = Short(path), Unknown = !isLogin, Remove = () => Change(path, t => Keys.EmptyCertain(isLogin ? Keys.Empty(t) : t)) });
-                        }
-                    if (next.Value < 5)
-                        foreach (var sub in Disk.Folders(next.Key).Where(f => !IsBoring(f.Name))) todo.Push(new KeyValuePair<string, int>(Disk.Plain(sub.FullName), next.Value + 1));
+                    if (!isTemp && !(isBrowser && File.Exists(Path.Combine(next.Path, "History")))) foreach (var file in Disk.Files(next.Path)) look(file, next.IsTalk);
+                    if (next.Level >= (next.IsTalk ? 12 : 5)) continue;
+                    foreach (var sub in Disk.Folders(next.Path))
+                    {
+                        string path = Disk.Plain(sub.FullName);
+                        bool isTalk = next.IsTalk || !isTemp && Talks.Contains(sub.Name), isShare = path.EndsWith(@"\.local\share", StringComparison.OrdinalIgnoreCase);
+                        if ((!IsBoring(sub.Name) || isShare) && !IsPartOfWindows(path)) todo.Push(new Folder { Path = path, Level = next.Level + 1, IsTalk = isTalk });
+                    }
                 }
             });
+
+            OtherFiles = texts.Select(path => new KeyValuePair<string, string>(Table.ToolOf(BelowStart(path), out bool isInTable), isInTable && DatabaseFiles.Contains(Path.GetExtension(path)) ? null : path)).Where(f => f.Value != null).ToList();
             all.AddRange(found.OrderBy(l => l.Tool, StringComparer.OrdinalIgnoreCase).ThenBy(l => l.Place));
         }
     }

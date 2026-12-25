@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace WinDevCleaner
 {
-    /// <summary>The Recycle Bin of all drives. It has a question of its own, because nobody can get these files back afterwards.</summary>
+    /// <summary>The Recycle Bin of all drives.</summary>
     sealed class RecycleBin : Step
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -24,19 +24,23 @@ namespace WinDevCleaner
             else if (Content(null).Items == 0) Missing = "empty";
         }
 
-        public override string Describe()
+        static string Describe()
         {
             var info = Content(null);
             return Ui.Count((int)Math.Min(info.Items, int.MaxValue), "item") + ", " + Ui.Size(info.Bytes);
         }
 
-        public override string Clean()
+        protected override Choice[] Choices() => new[] { new Choice { Name = "empty it", Text = "Removes everything in the Recycle Bin of all drives.", Lost = "These files cannot be restored.", Clean = Clean } };
+
+        protected override void Measure(Item item, Func<bool> stop) { item.Found = Ui.Size(Content(null).Bytes); item.Detail = Describe(); item.Choices[0].Bytes = Content(null).Bytes; }
+
+        static Outcome Clean()
         {
             const uint NoQuestion = 1, NoWindow = 2, NoSound = 4;
             string before = Describe();
             SHEmptyRecycleBinW(IntPtr.Zero, null, NoQuestion | NoWindow | NoSound);
             long left = Content(null).Items;        // looking again is more honest than trusting the answer of Windows
-            return left == 0 ? "emptied (" + before + ")" : "was " + before + ", " + left + " could not be removed";
+            return left == 0 ? (Outcome)("emptied (" + before + ")") : Outcome.Warning("was " + before + ", " + left + " could not be removed");
         }
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

@@ -26,8 +26,11 @@ namespace WinDevCleaner
         public static void Add(string text)
         {
             if (text != "") text = Now("HH:mm:ss") + text.Replace("\r\n", "\n").Replace("\n", "\r\n        ");
-            waiting.AppendLine(text);
-            if (Started) Save();
+            lock (waiting)      // several searches run at the same time
+            {
+                waiting.AppendLine(text);
+                if (Started) Save();
+            }
         }
 
         /// <summary>From now on every line is saved immediately, so the log is useful even when the window is closed halfway.</summary>

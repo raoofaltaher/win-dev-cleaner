@@ -8,21 +8,22 @@ Terminals, browsers and command-line tools quietly save my API keys and logins i
 
 ## What it removes
 
-| | Removed | Kept |
+It shows one list of everything it found on your PC. You select line by line what should be cleaned, and how much of it.
+
+| | You can choose | Always kept |
 |---|---|---|
-| **Browsers** | logins, cookies, site data, old copies of your profile, login tokens in the history. Saved passwords only if you type `DELETE` | bookmarks, history, extensions |
-| **Command-line tools** | logins and API keys of about 70 tools, such as GitHub CLI, npm, Docker, AWS, Vercel, Claude Code and Codex, also inside Linux (WSL) | their settings |
-| **Apps and editors** | logins of VS Code, Cursor, Discord, Slack, and of every app that is built like a browser | settings, chats, your files |
-| **Windows** | logins in the Credential Manager, API keys in user variables | your Microsoft account |
-| **Terminals** | saved command history of PowerShell, Git Bash, Linux (WSL), VS Code and others | terminal settings |
-| **AI tools** | prompts that contain a key. If you agree, keys inside saved sessions are covered with `****` | sessions and chats |
-| **Caches** | uv, npm, npx, NuGet, pip, browsers, temp files older than 7 days | projects, packages in use |
-| **Docker** | stopped containers, unused images, build cache | running containers, volumes |
-| **Recycle Bin** | everything in it, if you agree | |
+| **Browsers** | only the cache, sign out, also the saved passwords, or everything | bookmarks, history, extensions |
+| **Command history** | only the commands that contain a key, or all of them. PowerShell, Git Bash, Linux (WSL), VS Code and others | terminal settings |
+| **AI tools** | only the prompts that contain a key, or all of them. Keys inside saved sessions and logs are covered with `****` | sessions and chats |
+| **Command-line tools** | only the login, or also the API keys in their settings. About 110 tools, such as GitHub CLI, npm, Docker, AWS, Claude Code and Codex, also inside Linux (WSL) | their settings |
+| **Apps** | the logins of VS Code, Cursor, Discord, Slack, Telegram, Steam, and of every app that is built like a browser | settings, chats, your files |
+| **Windows** | every API key in a Windows variable, and logins in the Credential Manager | your Microsoft account |
+| **Your own files** | `.env` files: only list them, or empty the keys. SSH keys: only those without a password, or all | everything else in these files |
+| **Free space** | caches of uv, npm, NuGet, pip and other tools, temp files, Docker, the Recycle Bin | projects, running containers, Docker volumes |
 
-It also finds tools it does not know, because it looks for what a key looks like. Afterwards it checks everything again and tells you what is left.
+Every browser, tool, app and variable has a line of its own, and only what is on your PC is shown. Programs it does not know are found as well, because it looks for what a key looks like. Afterwards it checks everything again and tells you what is left.
 
-It never touches SSH keys, crypto wallets, password managers or the files in your own projects, because you could lose something for good.
+It never touches crypto wallets, password managers or your Microsoft account, because you could lose something for good.
 
 ## If you think malware was on your PC
 
@@ -31,7 +32,9 @@ Removing logins stops the next theft, not the last one: whoever copied a login c
 ## How to use it
 
 1. Download [**Win-Dev-Cleaner.exe**](https://github.com/raoofaltaher/win-dev-cleaner/releases/latest/download/Win-Dev-Cleaner.exe).
-2. Double-click it, choose what you want (1 = logins and keys, 2 = space, 3 = both) and answer the questions.
+2. Double-click it and wait for the list. Nothing is selected at the start.
+3. Move with `↑` `↓`, select a line with `Space`, and change how much of it is cleaned with `←` `→`. The right side explains every option.
+4. Press `Enter` to start. Red means that something cannot be restored: then you have to type `DELETE` first.
 
 It works on Windows 10 and 11. You do not need to install anything else.
 
@@ -39,7 +42,7 @@ To only see what it finds, without changing anything, run `Win-Dev-Cleaner.exe -
 
 After a cleaning it saves a log on your PC: `%LOCALAPPDATA%\Win-Dev-Cleaner\log.txt`. The log says what was removed, but never contains your commands, keys or passwords, and it is not sent anywhere.
 
-Is a tool missing? Every tool is one line in [logins.txt](src/logins.txt).
+Is a tool missing? Every tool is a few lines in [programs.txt](src/programs.txt).
 
 ## Windows may warn you
 
