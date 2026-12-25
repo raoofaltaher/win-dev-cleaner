@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- .NET Framework 4.8 is part of Windows 10 and 11, so the result is one small .exe that needs nothing installed. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Win-Dev-Cleaner</AssemblyName>
+    <RootNamespace>WinDevCleaner</RootNamespace>
+    <LangVersion>12</LangVersion>
+    <Prefer32Bit>false</Prefer32Bit>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <Version>1.0.0</Version>
+    <Product>Win Dev Cleaner</Product>
+    <AssemblyTitle>Win Dev Cleaner</AssemblyTitle>
+    <Authors>RAOOF A.</Authors>
+    <Copyright>Copyright (c) 2026 RAOOF A. MIT License.</Copyright>
+
+    <!-- One file only: no .config and no debug file (which would also store the folder it was built in). -->
+    <DebugType>none</DebugType>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Management" />
+  </ItemGroup>
+
+</Project>

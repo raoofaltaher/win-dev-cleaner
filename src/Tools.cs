@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace WinDevCleaner
+{
+    /// <summary>Folders of the person running the app. test.ps1 changes these variables to use a fake profile.</summary>
+    static class Places
+    {
+        public static readonly string Home = Get("USERPROFILE", Environment.SpecialFolder.UserProfile);
+        public static readonly string Roaming = Get("APPDATA", Environment.SpecialFolder.ApplicationData);
+        public static readonly string Local = Get("LOCALAPPDATA", Environment.SpecialFolder.LocalApplicationData);
+        public static readonly string ProgramFiles = Get("ProgramFiles", Environment.SpecialFolder.ProgramFiles);
+
+        /// <summary>The drive with the caches, normally C:\. Work PCs can have the home folder on a network drive.</summary>
+        public static readonly string Drive = Path.GetPathRoot(Local.StartsWith(@"\\") ? Environment.SystemDirectory : Local);
+
+        /// <summary>Set by test.ps1: never close programs or start Linux on the computer that runs the test.</summary>
+        public static readonly bool Testing = Environment.GetEnvironmentVariable("WINDEVCLEANER_TEST") == "1";
+
+        static string Get(string variable, Environment.SpecialFolder folder)
+        {
+            string value = Environment.GetEnvironmentVariable(variable);
+            return string.IsNullOrEmpty(value) ? Environment.GetFolderPath(folder) : value;
+        }
+    }
+
+    /// <summary>Text on the screen and questions.</summary>
+    static class Ui
+    {
+        static int busy;        // length of the "..." line that is on the screen now
+
+        /// <summary>Shows what the app is working on, until the result takes its place.</summary>
+        public static void Busy(string name)
+        {
+            if (Console.IsOutputRedirected) return;
+            EndBusy();
+            string text = "    " + name.PadRight(20) + " ...";
+            Console.Write(text);
+            busy = text.Length;
+        }
+
+        static void EndBusy()
+        {
+            if (busy > 0) Console.Write("\r" + new string(' ', busy) + "\r");
+            busy = 0;
+        }
+
+        public static void Line(string text = "", ConsoleColor color = ConsoleColor.Gray)
+        {
+            EndBusy();
+            Console.ForegroundColor = color;
+            Console.WriteLine(text);
+            Console.ResetColor();
+        }
+
+        public static void Title(string text)
+        {
+            Line();
+            Line("  " + text, ConsoleColor.Cyan);
+        }
+
+        public static void Row(string name, string text, ConsoleColor color = ConsoleColor.Gray)
+        {
+            Line("    " + name.PadRight(20) + " " + text, color);
+        }
+
+        /// <summary>Returns null when there is no keyboard. Callers treat that as "no", so nothing is deleted.</summary>
+        public static string Ask(string question)
+        {
+            Console.Write("  " + question + " ");
+            string answer = Console.ReadLine();
+            if (answer == null) Console.WriteLine();
+            return answer?.Trim();
+        }
+
+        public static bool Yes(string question, bool enterMeansYes = false)
+        {
+            string answer = Ask(question + (enterMeansYes ? " [Y/n]" : " [y/N]"));
+            if (answer == "") return enterMeansYes;
+            return Is(answer, "y") || Is(answer, "yes");
+        }
+
+        public static bool Is(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+        public static string Size(long bytes)
+        {
+            return bytes >= 1L << 30
+                ? (bytes / (double)(1L << 30)).ToString("N1", CultureInfo.InvariantCulture) + " GB"
+                : (bytes / (double)(1L << 20)).ToString("N0", CultureInfo.InvariantCulture) + " MB";
+        }
+
+        public static string Count(int n, string one, string many = null)
+        {
+            return n.ToString("N0", CultureInfo.InvariantCulture) + " " + (n == 1 ? one : many ?? one + "s");
+        }
+    }
+
+    /// <summary>What a deletion did.</summary>
+    sealed class Tally
+    {
+        public long Bytes;
+        public int Skipped;
+
+        public override string ToString() => "removed " + Ui.Size(Bytes) + (Skipped > 0 ? " (" + Ui.Count(Skipped, "file") + " in use, skipped)" : "");
+    }
+
+    /// <summary>Finding, measuring and deleting files. Links inside a folder are never followed, so nothing outside it is touched.</summary>
+    static class Disk
+    {
+        public static bool IsFileProblem(Exception e)
+        {
+            return e is IOException || e is UnauthorizedAccessException || e is SecurityException || e is ArgumentException || e is NotSupportedException;
+        }
+
+        /// <summary>\\?\ lets Windows handle paths longer than 260 characters, which npm packages often have.</summary>
+        static string Long(string path)
+        {
+            path = Path.GetFullPath(path);
+            return path.StartsWith(@"\\") ? path : @"\\?\" + path;
+        }
+
+        /// <summary>The path without the \\?\ in front.</summary>
+        public static string Plain(string path) => path.StartsWith(@"\\?\") ? path.Substring(4) : path;
+
+        static bool IsLink(FileSystemInfo item) => (item.Attributes & FileAttributes.ReparsePoint) != 0;
+
+        static FileSystemInfo[] Items(string folder)
+        {
+            try { return new DirectoryInfo(Long(folder)).GetFileSystemInfos(); }
+            catch (Exception e) when (IsFileProblem(e)) { return null; }
+        }
+
+        public static IEnumerable<DirectoryInfo> Folders(string folder)
+        {
+            return (Items(folder) ?? new FileSystemInfo[0]).OfType<DirectoryInfo>().Where(d => !IsLink(d));
+        }
+
+        public static IEnumerable<FileInfo> Files(string folder)
+        {
+            return (Items(folder) ?? new FileSystemInfo[0]).OfType<FileInfo>();
+        }
+
+        /// <summary>All files in a folder and its subfolders.</summary>
+        public static IEnumerable<FileInfo> FilesBelow(string folder, int levels = int.MaxValue)
+        {
+            var todo = new Stack<KeyValuePair<string, int>>();
+            todo.Push(new KeyValuePair<string, int>(folder, levels));
+            while (todo.Count > 0)
+            {
+                var next = todo.Pop();
+                foreach (var item in Items(next.Key) ?? new FileSystemInfo[0])
+                {
+                    if (item is FileInfo file) yield return file;
+                    else if (next.Value > 0 && !IsLink(item)) todo.Push(new KeyValuePair<string, int>(item.FullName, next.Value - 1));
+                }
+            }
+        }
+
+        public static long Size(string folder)
+        {
+            const FileAttributes OnlyInTheCloud = (FileAttributes)0x400000;     // for example OneDrive files that are not on this PC
+            return FilesBelow(folder).Where(f => (f.Attributes & OnlyInTheCloud) == 0).Sum(f => f.Length);
+        }
+
+        public static long FileSize(string path)
+        {
+            try { return new FileInfo(path).Length; }
+            catch (Exception e) when (IsFileProblem(e)) { return 0; }
+        }
+
+        /// <summary>Follows links, so a file that two profiles share is handled only once. Null when it does not exist.</summary>
+        public static string RealPath(string path)
+        {
+            try { path = Long(path); }
+            catch (Exception e) when (IsFileProblem(e)) { return null; }
+            const uint AnySharing = 7, OpenExisting = 3, AlsoFolders = 0x02000000;
+            using (var handle = CreateFileW(path, 0, AnySharing, IntPtr.Zero, OpenExisting, AlsoFolders, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) return null;
+                var text = new StringBuilder(4096);
+                uint length = GetFinalPathNameByHandleW(handle, text, (uint)text.Capacity, 0);
+                return length == 0 || length >= text.Capacity ? null : text.ToString();
+            }
+        }
+
+        public static bool Delete(FileInfo file, Tally tally)
+        {
+            try
+            {
+                long size = file.Length;
+                try { file.Delete(); }
+                catch (UnauthorizedAccessException) when (file.IsReadOnly) { file.IsReadOnly = false; file.Delete(); }
+                tally.Bytes += size;
+                return true;
+            }
+            catch (Exception e) when (IsFileProblem(e)) { tally.Skipped++; return false; }
+        }
+
+        /// <summary>Deletes a file or a whole folder. When somebody moved the folder to another drive with a link, the link stays.</summary>
+        public static void Delete(string path, Tally tally)
+        {
+            if (File.Exists(path)) Delete(new FileInfo(Long(path)), tally);
+            else if (Directory.Exists(path))
+            {
+                DeleteInside(path, tally);
+                if (!IsLink(new DirectoryInfo(Long(path)))) RemoveIfEmpty(path);
+            }
+        }
+
+        static void DeleteInside(string folder, Tally tally)
+        {
+            var items = Items(folder);
+            if (items == null) { tally.Skipped++; return; }
+            foreach (var item in items)
+            {
+                if (item is FileInfo file) { Delete(file, tally); continue; }
+                if (!IsLink(item)) DeleteInside(item.FullName, tally);
+                RemoveIfEmpty(item.FullName);       // for a link this removes the link, not what it points to
+            }
+        }
+
+        public static bool RemoveIfEmpty(string folder)
+        {
+            try { Directory.Delete(Long(folder), false); return true; }
+            catch (Exception e) when (IsFileProblem(e)) { return false; }
+        }
+
+        public static long Free
+        {
+            get { return new DriveInfo(Places.Drive).AvailableFreeSpace; }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+    }
+
+    /// <summary>Runs other programs without a window and never waits for them forever.</summary>
+    static class Cmd
+    {
+        public sealed class Result
+        {
+            public int Code = -1;
+            public string Text = "";
+            public bool GaveUp;
+
+            public string LastLine => Text.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l != "") ?? "";
+        }
+
+        /// <summary>Looks in the given folders and then in PATH. Null when the program is not on this PC.</summary>
+        public static string Find(string name, params string[] folders)
+        {
+            foreach (string folder in folders.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')))
+            {
+                foreach (string ending in new[] { ".exe", ".cmd" })
+                {
+                    try
+                    {
+                        string path = Path.Combine(folder.Trim().Trim('"'), name + ending);
+                        if (Path.IsPathRooted(path) && File.Exists(path)) return path;
+                    }
+                    catch (ArgumentException) { }       // an invalid entry in PATH
+                }
+            }
+            return null;
+        }
+
+        /// <param name="busyWord">When the program prints this, it waits for another program. Stop after one minute.</param>
+        public static Result Run(string program, string arguments, int seconds, string input = null, string busyWord = null)
+        {
+            bool isScript = program.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
+            var start = new ProcessStartInfo
+            {
+                FileName = isScript ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : program,
+                Arguments = isScript ? "/d /s /c \"\"" + program + "\" " + arguments + "\"" : arguments,
+                WorkingDirectory = Environment.SystemDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            start.EnvironmentVariables["WSL_UTF8"] = "1";       // makes wsl.exe print normal text
+            start.EnvironmentVariables["NO_COLOR"] = "1";
+
+            var result = new Result();
+            var text = new StringBuilder();
+            bool busy = false;
+            using (var process = new Process { StartInfo = start })
+            {
+                process.OutputDataReceived += (s, e) => { if (e.Data != null) lock (text) text.Append(e.Data).Append('\n'); };
+                process.ErrorDataReceived += (s, e) => { if (busyWord != null && e.Data != null && e.Data.Contains(busyWord)) busy = true; };
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                try
+                {
+                    if (input != null)
+                    {
+                        byte[] bytes = Encoding.UTF8.GetBytes(input);
+                        process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    }
+                    process.StandardInput.Close();
+                }
+                catch (IOException) { }         // the program ended without reading its input
+
+                var clock = Stopwatch.StartNew();
+                double busySince = double.MaxValue;
+                while (!process.WaitForExit(200))
+                {
+                    double now = clock.Elapsed.TotalSeconds;
+                    if (busy && busySince == double.MaxValue) busySince = now;
+                    if (now < seconds && now - busySince < 60) continue;
+                    result.GaveUp = true;
+                    Stop(process.Id);
+                    break;
+                }
+                if (!result.GaveUp)
+                {
+                    process.WaitForExit();      // without a time limit this also waits for the last lines of output
+                    result.Code = process.ExitCode;
+                }
+            }
+            lock (text) result.Text = text.ToString().Replace("\0", "");
+            return result;
+        }
+
+        /// <summary>Stops a program together with everything it started.</summary>
+        static void Stop(int id)
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"), "/PID " + id + " /T /F")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            using (var kill = Process.Start(start)) kill.WaitForExit(10000);
+        }
+
+        /// <summary>Name and command line of every running program. Null when Windows does not tell.</summary>
+        public static List<KeyValuePair<string, string>> Running()
+        {
+            try
+            {
+                using (var search = new ManagementObjectSearcher("SELECT Name, CommandLine FROM Win32_Process"))
+                using (var found = search.Get())
+                    return found.Cast<ManagementObject>().Select(p => new KeyValuePair<string, string>(p["Name"] as string ?? "", p["CommandLine"] as string ?? "")).ToList();
+            }
+            catch (Exception e) when (e is ManagementException || e is COMException || e is UnauthorizedAccessException) { return null; }
+        }
+    }
+
+    /// <summary>Reads and changes SQLite databases with winsqlite3.dll, which is part of Windows 10 and 11.</summary>
+    sealed class Database : IDisposable
+    {
+        readonly IntPtr handle;
+
+        Database(IntPtr handle) { this.handle = handle; }
+
+        /// <summary>Null when the file cannot be opened.</summary>
+        public static Database Open(string path, bool readOnly = false)
+        {
+            try
+            {
+                int code = sqlite3_open_v2(Text(path), out IntPtr handle, readOnly ? 1 : 2, IntPtr.Zero);
+                if (code != 0) { sqlite3_close(handle); return null; }
+                sqlite3_busy_timeout(handle, 3000);
+                return new Database(handle);
+            }
+            catch (DllNotFoundException) { return null; }       // very old Windows
+        }
+
+        /// <summary>True when it worked.</summary>
+        public bool Run(string sql) => sqlite3_exec(handle, Text(sql), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == 0;
+
+        /// <summary>How many rows the last command changed.</summary>
+        public int Changed => sqlite3_changes(handle);
+
+        /// <summary>The first number a query returns, or 0.</summary>
+        public int Number(string sql)
+        {
+            const int Row = 100;
+            if (sqlite3_prepare_v2(handle, Text(sql), -1, out IntPtr query, IntPtr.Zero) != 0) return 0;
+            int number = sqlite3_step(query) == Row ? sqlite3_column_int(query, 0) : 0;
+            sqlite3_finalize(query);
+            return number;
+        }
+
+        public void Dispose() => sqlite3_close(handle);
+
+        static byte[] Text(string value) => Encoding.UTF8.GetBytes(value + "\0");
+
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_busy_timeout(IntPtr db, int milliseconds);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr argument, IntPtr error);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_changes(IntPtr db);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int length, out IntPtr query, IntPtr tail);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_step(IntPtr query);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_column_int(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_finalize(IntPtr query);
+        [DllImport("winsqlite3.dll")] static extern int sqlite3_close(IntPtr db);
+    }
+}
