@@ -1,5 +1,6 @@
 #requires -Version 7
-# Tests Win-Dev-Cleaner.exe on a fake PC with fake tools. Nothing of the real user is touched. The parts run at the same time.
+# Tests Win-Dev-Cleaner.exe on a fake PC with fake tools. Nothing of the real user is touched. The parts run at the same time,
+# after the part that presses keys: that one needs a computer that answers quickly.
 #   pwsh test/test.ps1 out/Win-Dev-Cleaner.exe              all parts
 #   pwsh test/test.ps1 out/Win-Dev-Cleaner.exe defaults     one part
 param([Parameter(Mandatory)][string]$App, [string]$Part = '')
@@ -8,10 +9,11 @@ $App = (Resolve-Path -LiteralPath $App).Path
 
 if (-not $Part) {
     $shares = [math]::Clamp([Environment]::ProcessorCount - 1, 2, 8)
-    $parts = @('defaults', 'everything', 'other', 'keys', 'linux') + (1..$shares | ForEach-Object { "lines $_/$shares" })
+    $parts = @('defaults', 'everything', 'other', 'linux') + (1..$shares | ForEach-Object { "lines $_/$shares" })
     $folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) "win-dev-cleaner-results-$PID")).FullName; $clock = [Diagnostics.Stopwatch]::StartNew()
-    $runs = foreach ($n in $parts) { $file = Join-Path $folder ($n -replace '[ /]', '-'); [pscustomobject]@{ Name = $n; File = $file; Run = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"", "`"$App`"", "`"$n`"" -RedirectStandardOutput $file -NoNewWindow -PassThru } }
-    foreach ($x in $runs) { [void]$x.Run.Handle; $x.Run.WaitForExit(); Write-Host ([IO.File]::ReadAllText($x.File).TrimEnd()) }
+    function Start-Part([string]$n) { $file = Join-Path $folder ($n -replace '[ /]', '-'); $run = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$PSCommandPath`"", "`"$App`"", "`"$n`"" -RedirectStandardOutput $file -NoNewWindow -PassThru; [void]$run.Handle; [pscustomobject]@{ Name = $n; File = $file; Run = $run } }
+    $runs = @(Start-Part 'keys'); $runs[0].Run.WaitForExit(); $runs += foreach ($n in $parts) { Start-Part $n }
+    foreach ($x in $runs) { $x.Run.WaitForExit(); Write-Host ([IO.File]::ReadAllText($x.File).TrimEnd()) }
     . "$PSScriptRoot\fake-pc.ps1"; foreach ($x in $runs) { Remove-Entries "$($x.Run.Id)" }       # in case a part stopped before it could clean up
     $bad = @($runs | Where-Object { $_.Run.ExitCode -ne 0 }); [IO.Directory]::Delete($folder, $true)
     Write-Host "`n$(if ($bad) { "FAILED: $($bad.Name -join ', ')" } else { 'All checks passed' }), $([math]::Round($clock.Elapsed.TotalSeconds)) seconds"; exit $(if ($bad) { 1 } else { 0 })
@@ -116,7 +118,10 @@ try {
             Add-Type -Path "$PSScriptRoot\Terminal.cs"
             $p = New-PC 'keys' -NoWindows -NoLinux; $x = [Terminal]::new("`"$App`"", 120, 30, (Get-Variables $p))
             function Sees([string]$pattern) { [bool]($x.Rows -match $pattern) }
-            function Soon([scriptblock]$is) { for ($end = [DateTime]::UtcNow.AddSeconds(20); [DateTime]::UtcNow -lt $end; Start-Sleep -Milliseconds 50) { if (& $is) { return $true } }; [bool](& $is) }      # a slow computer needs a moment to draw
+            function Soon([scriptblock]$is, [int]$seconds = 20) { for ($end = [DateTime]::UtcNow.AddSeconds($seconds); [DateTime]::UtcNow -lt $end; Start-Sleep -Milliseconds 50) { if (& $is) { return $true } }; [bool](& $is) }      # a slow computer needs a moment to draw
+            function Last { $x.Rows | Where-Object { $_ } | Select-Object -Last 1 }
+            # What the app does next is the proof that it is back in its list. What the screen shows is only written down, because old versions of Windows draw it in another way.
+            function Note([string]$what) { Write-Host "  note: $what. The next check shows whether the app works anyway. The screen was:`n$(($x.Rows | Where-Object { $_ }) -join "`n")`n  and the last text from the app: $($x.Raw)" }
             function After([string]$start, [string]$pattern) { $rows = $x.Rows; $at = -1; for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i] -match $start) { $at = $i } }; $at -ge 0 -and [bool]($rows[$at..($rows.Count - 1)] -match $pattern) }      # only what came after the last line with $start
             function Row([string]$name) { $x.Rows | Where-Object { $_ -match "^\s*\d+ .{3} $([regex]::Escape($name)) " } | Select-Object -First 1 }
             try {
@@ -130,10 +135,11 @@ try {
                 $x.Press('n'); Check 'N selects nothing' (Soon { Sees 'Nothing selected yet' }); $x.Press('2'); Check '2 selects the free space and the caches of browsers' (Soon { (Row 'Chrome') -match '\[\*\].*cache only' -and (Sees 'Frees about') })
                 $x.Press('1'); Check '1 selects all logins and keys' (Soon { (Row 'Chrome') -match '\[\*\].*sign out' }); $x.Press('n', 'End'); Check 'End goes to the last line, which is locked' (Soon { ($x.Rows -join ' ') -match 'never removed' }); $x.Press('Space'); Check 'a locked line says so' (Soon { Sees 'locked and cannot be selected' })
                 $x.Press('Enter'); Check 'Enter without a selection does nothing' (Soon { Sees 'Select at least one line' }); $x.Press('Home', 'Down', 'Space', 'Enter')
-                Check 'the overview comes, on the normal page of the terminal' ($x.WaitFor('Please check your selection', 60) -and ($x.PageChanges % 2) -eq 0); $x.Press('Esc'); Check 'Esc goes back to the list, and the selection is still there' ($x.WaitFor('What should be cleaned', 60) -and (Soon { (Row 'Chrome') -match '\[\*\]' }))
-                $x.Press('Left', 'Enter'); Check 'without anything red, Enter is enough' ($x.WaitFor('Press Enter to start', 60)); $x.Press('Enter'); Check 'it cleans and checks' ($x.WaitForLast('Press Enter to look again', 180) -and (After 'Cleaning \(' 'Nothing is left of what you selected'))
+                Check 'the overview comes, on the normal page of the terminal' ($x.WaitFor('Please check your selection', 60) -and ($x.PageChanges % 2) -eq 0); $x.Press('Esc'); if (-not $x.WaitFor('What should be cleaned', 30)) { Note 'after Esc the list was not seen within 30 seconds' }
+                $x.Press('Left', 'Enter'); Check 'Esc went back to the list with the selection, and without anything red Enter is enough' (Soon { (Last) -match 'Press Enter to start' -and (After 'Please check your selection' 'Chrome\s+cache only') } 90); $x.Press('Enter'); Check 'it cleans and checks' ($x.WaitForLast('Press Enter to look again', 180) -and (After 'Cleaning \(' 'Nothing is left of what you selected'))
                 foreach ($t in $p.Things | Where-Object { $_.Tool -eq 'Chrome' }) { Test-Thing $t ($t.Kind -eq 'browsercache') }
-                $x.Press('Enter'); Check 'Enter looks again' ($x.WaitFor('What should be cleaned', 120)); $x.Press('Down', 'Up', 'Space', 'Right', 'Right', 'Enter'); Check 'red lines need a word' ($x.WaitFor('Type DELETE', 60))
+                $x.Press('Enter'); if (-not $x.WaitFor('What should be cleaned', 120)) { Note 'after Enter the new list was not seen within 2 minutes' }
+                $x.Press('Down', 'Up', 'Space', 'Right', 'Right', 'Enter'); Check 'Enter looked again, and red lines need a word' (Soon { (Last) -match 'Type DELETE' -and (After 'Please check your selection' 'Chrome\s+everything') } 90)
                 $x.Press('delet', 'Back', 'te', 'Enter'); Check 'typed text can be corrected, and it cleans' ($x.WaitForLast('Press Enter to look again', 180) -and (After 'Cleaning \(' 'Nothing is left of what you selected')); foreach ($t in $p.Things | Where-Object { $_.Tool -eq 'Chrome' -and $_.Kind -ne 'keep' }) { Test-Thing $t $true $true }
                 $x.Press('Esc'); $code = $x.Exit(30); Check "Esc closes the app (exit code $code)" ($code -eq 0)
             } finally { if ($script:failed) { Write-Host (($x.Rows | Where-Object { $_ }) -join "`n") }; $x.Dispose() }

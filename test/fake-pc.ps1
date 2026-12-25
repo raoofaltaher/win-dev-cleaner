@@ -299,7 +299,7 @@ function Start-App($p, [string[]]$Answers, [string]$Arguments = '', [string]$Doc
     $s.Environment.Clear(); foreach ($e in (Get-Variables $p $Docker).GetEnumerator()) { $s.Environment[$e.Key] = $e.Value }
     $x = [Diagnostics.Process]::Start($s); $out = $x.StandardOutput.ReadToEndAsync(); $err = $x.StandardError.ReadToEndAsync()
     try { foreach ($a in $Answers) { $x.StandardInput.WriteLine($a) }; $x.StandardInput.Close() } catch [IO.IOException] { }       # it ended before it read everything
-    if (-not $x.WaitForExit(120000)) { $x.Kill($true); throw 'the app did not finish within 2 minutes' }
+    if (-not $x.WaitForExit(900000)) { $x.Kill($true); throw 'the app did not finish within 15 minutes' }      # the shell that plays Linux can be very slow
     @{ Code = $x.ExitCode; Text = $out.Result + $err.Result }
 }
 

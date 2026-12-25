@@ -15,7 +15,7 @@ public sealed class Terminal : IDisposable
     public readonly int Width, Height;
     readonly char[][] text;
     readonly string[][] colors;
-    readonly StringBuilder everything = new StringBuilder();
+    readonly StringBuilder everything = new StringBuilder(), raw = new StringBuilder();
     readonly FileStream keyboard;
     readonly IntPtr console, process;
     readonly Task reader;
@@ -59,6 +59,7 @@ public sealed class Terminal : IDisposable
         lock (text)
         {
             changed = DateTime.UtcNow;
+            raw.Append(t); if (raw.Length > 8000) raw.Remove(0, raw.Length - 4000);
             for (int i = 0; i < t.Length; i++)
             {
                 char c = t[i];
@@ -121,6 +122,9 @@ public sealed class Terminal : IDisposable
 
     /// <summary>The screen and everything that was scrolled out of it.</summary>
     public string All { get { lock (text) return everything + string.Join("\n", Rows); } }
+
+    /// <summary>The last text that came from the program, exactly as it came, to find out why the screen is not as expected.</summary>
+    public string Raw { get { lock (text) return Regex.Replace(raw.ToString(), @"[\x00-\x1f]", m => m.Value == "\x1b" ? "\\e" : m.Value == "\n" ? "\\n" : m.Value == "\r" ? "\\r" : "\\x" + ((int)m.Value[0]).ToString("x2")); } }
 
     /// <summary>The colours at every place, as the numbers of the terminal.</summary>
     public string[][] Colors { get { lock (text) return colors.Select(r => r.ToArray()).ToArray(); } }
