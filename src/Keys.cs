@@ -140,19 +140,44 @@ namespace WinDevCleaner
         static IEnumerable<KeyValuePair<int, int>> Named(string text)
         {
             char[] marks = { ':', '=' };
-            bool isAround(char c) => c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '\\';
             bool isInside(char c) => c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '+' || c == '/' || c == '=' || c == '-';
             for (int i = text.IndexOfAny(marks); i >= 0; i = text.IndexOfAny(marks, i + 1))
             {
                 int end = i, start = i + 1;
-                while (end > 0 && isAround(text[end - 1])) end--;
+                while (end > 0)         // back over spaces and quotes, to the end of the name
+                {
+                    char c = text[end - 1];
+                    if (c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '\\') end--;
+                    else if (IsQuote(text, end - 6)) end -= 6;
+                    else break;
+                }
                 if (!SureNames.Any(n => end >= n.Length && string.Compare(text, end - n.Length, n, 0, n.Length, StringComparison.OrdinalIgnoreCase) == 0)) continue;
-                while (start < text.Length && isAround(text[start])) start++;
+                while (start < text.Length)     // forward over spaces and quotes, to the start of the value
+                {
+                    char c = text[start];
+                    if (c == ' ' || c == '\t' || c == '"' || c == '\'') start++;
+                    else if (IsQuote(text, start)) start += 6;
+                    else if (c == '\\' && start + 1 < text.Length && (text[start + 1] == '"' || text[start + 1] == '\'')) start += 2;
+                    else break;
+                }
                 int stop = start;
-                while (stop < text.Length && isInside(text[stop])) stop++;
+                while (stop < text.Length)
+                {
+                    if (isInside(text[stop])) stop++;
+                    else if (IsEscape(text, stop) && !IsQuote(text, stop)) stop += 6;
+                    else if (text[stop] == '\\' && stop + 1 < text.Length && text[stop + 1] == '/') stop += 2;
+                    else break;
+                }
                 if (stop - start >= 20 && LooksRandom(text.Substring(start, stop - start))) yield return new KeyValuePair<int, int>(start, stop - start);
             }
         }
+
+        /// <summary>Programs can write any character as \u and four digits, for example "+" as \u002B and "/" as \u002F.</summary>
+        static bool IsEscape(string text, int at) => at >= 0 && at + 5 < text.Length && text[at] == '\\' && text[at + 1] == 'u'
+            && Uri.IsHexDigit(text[at + 2]) && Uri.IsHexDigit(text[at + 3]) && Uri.IsHexDigit(text[at + 4]) && Uri.IsHexDigit(text[at + 5]);
+
+        /// <summary>A quote that is written as \u0022 or \u0027.</summary>
+        static bool IsQuote(string text, int at) => IsEscape(text, at) && text[at + 2] == '0' && text[at + 3] == '0' && text[at + 4] == '2' && (text[at + 5] == '2' || text[at + 5] == '7');
 
         /// <summary>A key mixes letters and digits and uses many different characters. Words, versions and paths do not.</summary>
         static bool LooksRandom(string value) => value.Any(char.IsDigit) && value.Any(char.IsLetter) && value.Distinct().Count() >= 12 && value.Count(c => c == '/') < 3;
@@ -161,7 +186,13 @@ namespace WinDevCleaner
 
         public static string EmptyCertain(string text)
         {
-            foreach (var key in Enumerable.Reverse(Certain(text))) text = text.Remove(key.Key, key.Value);
+            // Taking one key away can leave the next part standing right after the name, so this looks again until nothing is found.
+            for (int round = 0; round < 20; round++)
+            {
+                var found = Certain(text);
+                if (found.Count == 0) break;
+                foreach (var key in Enumerable.Reverse(found)) text = text.Remove(key.Key, key.Value);
+            }
             return text;
         }
 
@@ -211,7 +242,8 @@ namespace WinDevCleaner
                 if (start < last || !byStart[three].Any(b => Begins(data, length, start, b))) continue;
                 byte before = start == 0 ? (byte)' ' : data[start - 1];
                 bool alone = !(before >= 'A' && before <= 'Z' || before >= 'a' && before <= 'z' || before >= '0' && before <= '9' || before == '_' || before == '+' || before == '/' || before == '-')
-                    || start > 1 && data[start - 2] == '\\' && (before == 'n' || before == 'r' || before == 't');
+                    || start > 1 && data[start - 2] == '\\' && (before == 'n' || before == 'r' || before == 't')
+                    || start > 5 && data[start - 6] == '\\' && data[start - 5] == 'u';       // after a character that is written as \u0022
                 if (!alone) continue;
                 bool isLong = data[start] == 'e' || data[start] == '-' || data[start] == 'o';
                 var match = here.Match(Latin1.GetString(data, start, Math.Min(isLong ? 16 << 10 : 400, length - start)));

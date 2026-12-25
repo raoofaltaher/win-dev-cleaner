@@ -431,6 +431,22 @@ namespace WinDevCleaner
         }
     }
 
+    /// <summary>Says whether a file is valid JSON, with the reader that is part of Windows. Settings with comments in them are not, so nothing is promised for those.</summary>
+    static class Json
+    {
+        public static bool IsValid(byte[] data)
+        {
+            if (data.Length == 0) return false;
+            try
+            {
+                using (var reader = System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(data, System.Xml.XmlDictionaryReaderQuotas.Max))
+                    while (reader.Read()) { }
+                return true;
+            }
+            catch (Exception e) when (e is System.Xml.XmlException || e is FormatException || e is InvalidOperationException || e is ArgumentException) { return false; }
+        }
+    }
+
     /// <summary>Reads and changes SQLite databases with winsqlite3.dll, which is part of Windows 10 and 11.</summary>
     sealed class Database : IDisposable
     {

@@ -254,7 +254,8 @@ namespace WinDevCleaner
             using (var data = new MemoryStream((int)file.Length))
             {
                 file.CopyTo(data);
-                byte[] changed = change(data.ToArray());
+                byte[] old = data.ToArray(), changed = change(old);
+                if (ReferenceEquals(changed, old)) return;      // nothing to write
                 file.Position = 0;
                 file.Write(changed, 0, changed.Length);
                 file.SetLength(changed.Length);

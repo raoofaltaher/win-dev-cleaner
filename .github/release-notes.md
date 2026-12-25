@@ -1,4 +1,13 @@
-**New in 2.1.0: one list instead of questions.** The app looks at your PC and shows everything it found in one list. You select line by line what should be cleaned, and how much of it.
+**New in 2.1.1: three fixes that the first real cleaning brought up.**
+
+- A place was skipped without a word when Windows writes its name with other capitals than the app expected. This left the file with the Steam account name behind.
+- The check at the end showed an error when a file had disappeared in the meantime.
+- A value that a program had written with `\u002B` or `\u0022` in it was only emptied in part.
+- New safety net: a settings file that was valid before is never left invalid. If emptying a key would damage it, the app leaves the file as it is and says so.
+
+## What the app does
+
+It looks at your PC and shows everything it found in one list. You select line by line what should be cleaned, and how much of it.
 
 ## How to use it
 
@@ -32,6 +41,7 @@ Download `Win-Dev-Cleaner.exe` and double-click it. You do not need to install a
 - After the cleaning it looks at everything again and tells you what is left.
 - Bookmarks, browser history, extensions, AI sessions and chats, Docker volumes and the settings of your tools always stay.
 - Crypto wallets, password managers and your Microsoft account are shown, but can never be selected.
+- In saved sessions, logs and old copies of files, a key is recognised by its shape, such as `ghp_...`. A key without a known shape stays readable there. Replace such keys if you think that somebody has copied them.
 - The lines for Telegram, Steam and Signal are new. Signal can only be signed out together with its messages on this PC, and Steam has to be closed first.
 - `Win-Dev-Cleaner.exe --list` only shows what is found, without changing anything.
 - A log is saved in `%LOCALAPPDATA%\Win-Dev-Cleaner\log.txt`. It never contains your commands, keys or passwords, and it is not sent anywhere.

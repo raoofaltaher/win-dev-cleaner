@@ -175,11 +175,12 @@ namespace WinDevCleaner
             const string lost = "Saved passwords cannot be restored, unless your browser account has a copy.";
             long cache = Caches(browser).Sum(c => Disk.Size(c));
             int passwords = Passwords(browser);
+            bool hasLogins = Rest(browser, Parts.Logins).Any();
             Choice make(string name, string text, Parts parts, string loses = null) => new Choice { Name = name, Text = text, Lost = loses, Bytes = parts.HasFlag(Parts.Cache) ? cache : 0, Clean = () => Clean(browser, parts), Rest = () => Rest(browser, parts) };
             return new Item
             {
                 Group = Groups.Browsers, Name = browser.Name, Found = Ui.Size(cache), Stays = "bookmarks, history, extensions", At = 1, Files = () => browser.Locks,
-                Detail = Ui.Size(cache) + " of cache, logins" + (passwords > 0 ? ", " + Ui.Count(passwords, "saved password") : "") + (browser.IsOpen ? ". It is open now" : ""),
+                Detail = Ui.Size(cache) + " of cache, " + (hasLogins ? "logins" : "no logins") + (passwords > 0 ? ", " + Ui.Count(passwords, "saved password") : "") + (browser.IsOpen ? ". It is open now" : ""),
                 Choices = new[]
                 {
                     make("cache only", "Removes saved web pages and pictures. You stay signed in everywhere.", Parts.Cache),

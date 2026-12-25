@@ -56,7 +56,7 @@ namespace WinDevCleaner
                     item.IsEmpty = keys == 0;
                 };
                 item.Choices = new[] { new Choice { Name = "cover the keys", Text = "Replaces every key inside with ****. Nothing is deleted. This can take a few minutes.", Clean = () => Cover(name, texts(), packed()),
-                    Rest = () => covered.TryGetValue(name, out var done) ? done.Where(f => Search(f, false, null) > 0).Select(Disk.Plain) : new string[0] } };
+                    Rest = () => covered.TryGetValue(name, out var done) ? done.Where(StillHasKey).Select(Disk.Plain) : new string[0] } };
                 yield return item;
             }
         }
@@ -82,7 +82,7 @@ namespace WinDevCleaner
                 string about = Ui.Count(tool.Count(), "file") + " with something that looks like a key" + (databases.Count > 0 ? ", " + databases.Count + " of them a database that only the program itself can change" : "");
                 var item = new Item { Group = Groups.Sessions, Name = name, Found = Ui.Count(tool.Count(), "file"), Detail = about, Stays = "the files and everything else in them" };
                 var list = new Choice { Name = "only list them", Text = "Shows where they are. Nothing is changed.", Clean = () => new Outcome { Text = "nothing changed, " + about + ":", More = tool.ToList() } };
-                var cover = new Choice { Name = "cover the keys", Text = "Replaces every key inside with ****. Nothing is deleted.", Clean = () => Cover(name, own, 0), Rest = () => covered.TryGetValue(name, out var done) ? done.Where(f => Search(f, false, null) > 0) : new string[0] };
+                var cover = new Choice { Name = "cover the keys", Text = "Replaces every key inside with ****. Nothing is deleted.", Clean = () => Cover(name, own, 0), Rest = () => covered.TryGetValue(name, out var done) ? done.Where(StillHasKey) : new string[0] };
                 item.Choices = own.Count > 0 ? new[] { list, cover } : new[] { list };
                 item.At = item.Choices.Length - 1;
                 items.Add(item);
@@ -119,6 +119,14 @@ namespace WinDevCleaner
             });
             with = found.ToList(); failed = inUse;
             return keys;
+        }
+
+        /// <summary>For the check afterwards. A file that is gone in the meantime has no key in it. One that cannot be read is reported, because nobody knows.</summary>
+        static bool StillHasKey(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try { return Search(path, false) > 0; }
+            catch (Exception e) when (Disk.IsFileProblem(e)) { return File.Exists(path); }
         }
 
         /// <summary>Tables with logins. They have a line of their own, so covering the sessions does not sign anybody out.</summary>

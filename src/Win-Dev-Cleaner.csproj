@@ -13,7 +13,7 @@
     <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
 
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <Product>Win Dev Cleaner</Product>
     <AssemblyTitle>Win Dev Cleaner</AssemblyTitle>
     <Authors>RAOOF A.</Authors>
@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <Reference Include="System.Management" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Xml" />
     <EmbeddedResource Include="programs.txt" LogicalName="programs.txt" />
   </ItemGroup>
 

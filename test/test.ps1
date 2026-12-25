@@ -85,10 +85,11 @@ try {
                 if ($forLinux -and -not ($own.Kind -like 'linux*')) { continue }
                 $before = [Files]::Snapshot($p.Root); $run = Start-App $p "$name = last", '', 'DELETE'; $after = [Files]::Snapshot($p.Root); $tested++
                 Check "${name}: exit code 0, no problem" ($run.Code -eq 0 -and $run.Text -notmatch 'problem:' -and $run.Text -match 'Done\. Freed')
-                $files = @($own.File | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) + @($own.File | ForEach-Object { "$_.backup", "$_-wal", "$_-shm" }); $changed = @(foreach ($f in $before.Keys) { if ($after[$f] -ne $before[$f]) { $f } }) + @($after.Keys | Where-Object { -not $before.ContainsKey($_) })
+                $also = @($p.Things | Where-Object { $_.Also -eq $line })      # files that this line removes although they belong to another line
+                $files = @(($own + $also).File | ForEach-Object { $_ -replace '^\\\\\?\\', '' }) + @($own.File | ForEach-Object { "$_.backup", "$_-wal", "$_-shm" }); $changed = @(foreach ($f in $before.Keys) { if ($after[$f] -ne $before[$f]) { $f } }) + @($after.Keys | Where-Object { -not $before.ContainsKey($_) })
                 $wrong = @($changed | Where-Object { $_ -notin $files -and $_ -ne $p.Log -and $_ -ne $p.Asked -and $_ -notmatch '\\Temp\\tmp\.' });      # tmp.* are working files of the pretend Linux Check "${name}: changed something else: $(($wrong | Select-Object -First 5) -join ', ')" ($wrong.Count -eq 0)
                 foreach ($t in $own) { $done[$t] = $true; Test-Thing $t $true $true }
-                foreach ($t in $p.Things) { if (-not $done[$t] -and $t.File -in $files) { Test-Thing $t $false } }      # the same file can belong to two lines
+                foreach ($t in $p.Things) { if (-not $done[$t] -and $t.File -in $files -and $t -notin $also) { Test-Thing $t $false } }      # the same file can belong to two lines
                 Check "${name}: something was planted for this line, or it is a tool with a command" ($own.Count -gt 0 -or $line -in 'Docker', 'pnpm packages', 'Conda downloads'); if ($own.Count -and $group -ne 'Free space') { Check "${name}: nothing is left" ($run.Text -match 'Nothing is left of what you selected') }
             }
             Write-Host "$tested lines cleaned one by one"

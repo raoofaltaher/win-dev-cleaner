@@ -110,6 +110,7 @@ namespace WinDevCleaner
             if (first.Count > 0) Ui.Line("  Please close these yourself now: " + string.Join(", ", first) + ". What is still open is skipped, or saves its commands again when it closes.", ConsoleColor.Yellow);
 
             Ui.Line();
+            if (Ui.HasKeyboard && chosen.Count > Console.WindowHeight - 8) Ui.Line("  " + chosen.Count + " lines are selected. Scroll up to see all of them.");
             int lost = chosen.Count(i => i.Now.Lost != null);
             if (lost == 0) { string enter = Ui.Ask("Press Enter to start, or Esc to go back:"); return enter == "" || Ui.Is(enter, "DELETE"); }
             Ui.Line("  " + (lost == 1 ? "The red line" : "The " + lost + " red lines") + " cannot be restored afterwards.", ConsoleColor.Red);
@@ -190,7 +191,7 @@ namespace WinDevCleaner
                 // A tool that had a login and API keys can have only one of them now, so its options can have other names.
                 var choice = same?.Choices.FirstOrDefault(c => c.Name == item.Now.Name) ?? (item.At == item.Choices.Length - 1 ? same?.Choices.LastOrDefault(c => c.Rest != null) : null);
                 var rest = new List<string>();
-                Ui.Try(() => rest = choice?.Rest?.Invoke().Distinct().ToList() ?? rest);
+                Ui.Try(() => rest = choice?.Rest?.Invoke().Distinct().ToList() ?? rest, problem => Ui.Row(item.Name, "could not be checked again, " + problem, ConsoleColor.Yellow));
                 if (rest.Count == 0) continue;
                 left++;
                 Ui.Row(item.Name, "still there: " + string.Join(", ", rest.Take(3).Select(r => Logins.Short(Disk.Plain(r)))) + (rest.Count > 3 ? " and " + (rest.Count - 3) + " more" : ""), ConsoleColor.Yellow);

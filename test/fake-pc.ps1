@@ -113,10 +113,11 @@ function New-SshKey([bool]$hasPassword) {
 # ---------------------------------------------------------------- the fake PC
 
 # Everything that is planted is remembered: which line of the list it belongs to, what kind it is, and which keys are in it.
-function Add-Thing($p, [string]$tool, [string]$kind, [string]$file, [scriptblock]$make) {
+# $also = another line of the list that removes this file as well, for example the line of the cache it lies in.
+function Add-Thing($p, [string]$tool, [string]$kind, [string]$file, [scriptblock]$make, [string]$also = '') {
     $from = $secrets.Count; $text = & $make
     if ($text -is [string]) { New-File $file $text }
-    $p.Things.Add([pscustomobject]@{ Tool = $tool; Kind = $kind; File = $file; Secrets = @($secrets | Select-Object -Skip $from); Stay = if ($text -is [string]) { [regex]::Matches($text, 'STAY|KEEP|always-auth=true').Count } else { 0 } })
+    $p.Things.Add([pscustomobject]@{ Tool = $tool; Kind = $kind; File = $file; Also = $also; Secrets = @($secrets | Select-Object -Skip $from); Stay = if ($text -is [string]) { [regex]::Matches($text, 'STAY|KEEP|always-auth=true').Count } else { 0 } })
 }
 
 function New-Cookies([string]$folder) {
@@ -181,6 +182,9 @@ function New-PC([string]$name, [switch]$NoWindows, [switch]$NoLinux) {
         }
     }
 
+    # Windows does not care about capitals in names, and programs do not always write them like the table does.
+    foreach ($f in "$h\.vault-token", "$h\.pypirc") { [IO.File]::Move($f, (Join-Path ([IO.Path]::GetDirectoryName($f)) ([IO.Path]::GetFileName($f).ToUpper()))) }
+
     # ---- places that are in no table
     Add-Thing $p brandnew login "$h\.brandnew\auth.json" { New-Settings 'x.json' }                                              # the name of the file says that it is a login
     Add-Thing $p dotfile unknown "$h\.dotfile.json" { "{`"name`":`"STAY`",`"key`":`"$(New-Secret 'ghp_' 36)`"}" }                  # directly in the home folder
@@ -189,6 +193,10 @@ function New-PC([string]$name, [switch]$NoWindows, [switch]$NoLinux) {
     Add-Thing $p new-agent log "$h\.new-agent\sessions\2027\one.jsonl" { New-Chat }                                              # an AI tool that nobody knows yet
     Add-Thing $p new-agent log "$h\.new-agent\prompt-history.jsonl" { New-Chat }
     Add-Thing $p Codex log "$h\.codex\log\codex-tui.log" { New-Chat }
+    Add-Thing $p Deno log "$l\deno\gen\x.jsonl" { New-Chat } 'Deno cache'                                                      # the line of the cache deletes this file after its keys were covered
+    # values as other programs write them: "+" and "/" as \u002B and \u002F, and a text inside a text with \u0022 for every quote
+    Add-Thing $p EscapedApp unknown "$r\EscapedApp\settings.json" { "{`"Name`":`"STAY`",`"ProtectedToken`":`"$(New-Secret '' 24)\u002F$(New-Secret '' 30)\u002B$(New-Secret '' 40)`",`"Port`":9931}" }
+    Add-Thing $p NestedApp unknown "$r\NestedApp\state.json" { "{`"auth`":`"{\u0022access_token\u0022:\u0022$(New-Secret 'ghp_' 36)\u0022,\u0022refresh_token\u0022:\u0022$(New-Secret '' 44)\u0022,\u0022user\u0022:\u0022STAY\u0022}`"}" }
     Add-Thing $p new-agent keep "$h\.new-agent\state.db" { [void](Sql "$h\.new-agent\state.db" "CREATE TABLE a(t TEXT); INSERT INTO a VALUES('STAY ghp_$('Zz9' * 12)');") }     # only listed, because nobody knows what it needs
     Add-Thing $p SomeApp cookies "$l\Packages\9A8B7C6D.SomeApp_1234567890abc\LocalState\EBWebView\Default\Network\Cookies" { New-Cookies "$l\Packages\9A8B7C6D.SomeApp_1234567890abc\LocalState\EBWebView\Default" }
     Add-Thing $p SomeApp keep "$l\Packages\9A8B7C6D.SomeApp_1234567890abc\LocalState\EBWebView\Default\Local Storage\leveldb\1.log" { 'STAY, can be notes' }

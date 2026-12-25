@@ -23,6 +23,8 @@ It shows one list of everything it found on your PC. You select line by line wha
 
 Every browser, tool, app and variable has a line of its own, and only what is on your PC is shown. Programs it does not know are found as well, because it looks for what a key looks like. Afterwards it checks everything again and tells you what is left.
 
+In saved sessions, logs and old copies of files it can only cover keys with a known shape, such as `ghp_...`. A key without a known shape stays readable there.
+
 It never touches crypto wallets, password managers or your Microsoft account, because you could lose something for good.
 
 ## If you think malware was on your PC

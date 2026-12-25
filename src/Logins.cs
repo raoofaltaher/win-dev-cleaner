@@ -168,13 +168,14 @@ namespace WinDevCleaner
         {
             known.Add(path);
             string real = Disk.Plain(Disk.RealPath(path) ?? path);      // several profiles can share one file with a link
-            if (!known.Add(real) && real != path) return;
+            bool isLink = !Ui.Is(real, path);                           // Windows does not care about capitals, so the same name in other capitals is the same file
+            if (!known.Add(real) && isLink) return;
             if (File.Exists(real) ? Disk.FileSize(real) == 0 : !Disk.FilesBelow(real).Any()) return;
             all.Add(new Login { Tool = line.Tool, Place = Short(path), IsApp = line.IsApp, Held = line.IsApp ? new[] { real } : null, Remove = () =>
             {
                 var tally = new Tally();
                 Disk.Delete(real, tally);
-                if (real != path) Disk.Delete(path, tally);
+                if (isLink) Disk.Delete(path, tally);
                 return tally.Skipped == 0 ? null : InUse;
             } });
         }
@@ -183,7 +184,7 @@ namespace WinDevCleaner
         {
             known.Add(path);
             string real = Disk.Plain(Disk.RealPath(path) ?? path);
-            if (!known.Add(real) && real != path) return;
+            if (!known.Add(real) && !Ui.Is(real, path)) return;
             string text = Read(real, 20 << 20);
             if (text == null || empty(text) == text) return;
             all.Add(new Login { Tool = NameOf(line, path), Place = Short(path), IsApp = line.IsApp, IsApiKey = line.Action == "apikeys", Remove = () => Change(real, empty) });
@@ -207,9 +208,23 @@ namespace WinDevCleaner
 
         static readonly Encoding Bytes = Encoding.GetEncoding(28591);
 
+        public const string Refused = "could not be emptied without damaging the file, so it was left as it is";
+
+        /// <summary>The changed content, or null when the file was valid JSON before and would not be afterwards. Then nothing is written.</summary>
+        public static byte[] Changed(byte[] data, Func<string, string> change)
+        {
+            byte[] changed = Bytes.GetBytes(change(Bytes.GetString(data)));
+            return Json.IsValid(data) && !Json.IsValid(changed) ? null : changed;
+        }
+
         public static string Change(string path, Func<string, string> change)
         {
-            try { Terminals.Rewrite(path, data => Bytes.GetBytes(change(Bytes.GetString(data)))); return null; }
+            try
+            {
+                bool refused = false;
+                Terminals.Rewrite(path, data => { var changed = Changed(data, change); refused = changed == null; return changed ?? data; });
+                return refused ? Refused : null;
+            }
             catch (UnauthorizedAccessException) { return "is protected against changes"; }
             catch (Exception e) when (Disk.IsFileProblem(e)) { return InUse; }
         }
@@ -344,13 +359,20 @@ namespace WinDevCleaner
                 if (file.Kind != "U")
                 {
                     Func<string, string> empty = file.Kind == "S" ? Keys.EmptyScript : Keys.Empty;
-                    if (empty(text) != text) all.Add(new Login { Tool = file.Tool, Place = file.Place, IsApiKey = file.Kind == "A", Remove = () => Linux.Change(file, data => Bytes.GetBytes(empty(Bytes.GetString(data)))) });
+                    if (empty(text) != text) all.Add(new Login { Tool = file.Tool, Place = file.Place, IsApiKey = file.Kind == "A", Remove = () => ChangeInLinux(file, empty) });
                     continue;
                 }
                 string name = file.Below.Split('/').Last();
                 if (keep.Any(k => Table.Like(k, file.Below) || file.Below.StartsWith(k + "/")) || !IsSettings(name) || !Keys.HasCertain(text)) continue;
-                Add(all, file.Below, file.Place, LoginName.IsMatch(name), data => Linux.Change(file, d => Bytes.GetBytes(data(Bytes.GetString(d)))));
+                Add(all, file.Below, file.Place, LoginName.IsMatch(name), change => ChangeInLinux(file, change));
             }
+        }
+
+        static string ChangeInLinux(LinuxFile file, Func<string, string> change)
+        {
+            bool refused = false;
+            string problem = Linux.Change(file, data => { var changed = Changed(data, change); refused = changed == null; return changed ?? data; });
+            return refused ? Refused : problem;
         }
 
         /// <summary>A settings file with something that is certainly a key. When its name says that it is a login, all keys in it go.</summary>
