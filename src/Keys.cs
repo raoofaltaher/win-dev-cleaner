@@ -157,7 +157,13 @@ namespace WinDevCleaner
                     char c = text[start];
                     if (c == ' ' || c == '\t' || c == '"' || c == '\'') start++;
                     else if (IsQuote(text, start)) start += 6;
-                    else if (c == '\\' && start + 1 < text.Length && (text[start + 1] == '"' || text[start + 1] == '\'')) start += 2;
+                    else if (c == '\\')
+                    {
+                        // A quote inside a text inside a text has several backslashes in front. Any other backslash belongs to the value.
+                        int quote = start;
+                        while (quote < text.Length && text[quote] == '\\') quote++;
+                        if (quote < text.Length && (text[quote] == '"' || text[quote] == '\'')) start = quote + 1; else break;
+                    }
                     else break;
                 }
                 int stop = start;
