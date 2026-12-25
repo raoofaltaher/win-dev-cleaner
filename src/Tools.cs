@@ -49,6 +49,15 @@ namespace WinDevCleaner
             busy = text.Length;
         }
 
+        /// <summary>Shows how far a long step is, in the same line.</summary>
+        public static void Progress(string name, string text)
+        {
+            if (Console.IsOutputRedirected) return;
+            string line = "    " + name.PadRight(20) + " " + text + " ";
+            Console.Write("\r" + line.PadRight(busy));
+            busy = Math.Max(busy, line.Length);
+        }
+
         static void EndBusy()
         {
             if (busy > 0) Console.Write("\r" + new string(' ', busy) + "\r");
@@ -75,6 +84,18 @@ namespace WinDevCleaner
             Line("    " + name.PadRight(20) + " " + text, color);
         }
 
+        /// <summary>A long list of names, on as many lines as needed.</summary>
+        public static void Names(string title, IEnumerable<string> names, ConsoleColor color = ConsoleColor.Gray)
+        {
+            string line = "";
+            foreach (string name in names)
+            {
+                if (line != "" && line.Length + name.Length > 82) { Row(title, line + ",", color); title = ""; line = ""; }
+                line += (line == "" ? "" : ", ") + name;
+            }
+            if (line != "") Row(title, line, color);
+        }
+
         /// <summary>Returns null when there is no keyboard. Callers treat that as "no", so nothing is deleted.</summary>
         public static string Ask(string question)
         {
@@ -83,7 +104,7 @@ namespace WinDevCleaner
             if (answer == null) Console.WriteLine();
 
             // Only expected answers go into the log, because someone could paste a password here by mistake.
-            bool expected = new[] { "y", "yes", "n", "no", "ALL", "DELETE" }.Contains(answer, StringComparer.OrdinalIgnoreCase);
+            bool expected = new[] { "1", "2", "3", "y", "yes", "n", "no", "ALL", "DELETE" }.Contains(answer, StringComparer.OrdinalIgnoreCase);
             Log.Add("  " + question + " " + (answer == null ? "(no keyboard)" : answer == "" ? "(Enter)" : expected ? answer : "(something else)"));
             return answer;
         }
@@ -149,6 +170,9 @@ namespace WinDevCleaner
         {
             return (Items(folder) ?? new FileSystemInfo[0]).OfType<DirectoryInfo>().Where(d => !IsLink(d));
         }
+
+        /// <summary>Full paths of everything directly in a folder.</summary>
+        public static IEnumerable<string> Children(string folder) => (Items(folder) ?? new FileSystemInfo[0]).Select(i => Plain(i.FullName));
 
         public static IEnumerable<FileInfo> Files(string folder)
         {
@@ -411,6 +435,17 @@ namespace WinDevCleaner
             return number;
         }
 
+        /// <summary>Every row of a query that returns a number and a text.</summary>
+        public List<KeyValuePair<long, string>> Texts(string sql)
+        {
+            const int Row = 100;
+            var rows = new List<KeyValuePair<long, string>>();
+            if (sqlite3_prepare_v2(handle, Text(sql), -1, out IntPtr query, IntPtr.Zero) != 0) return rows;
+            while (sqlite3_step(query) == Row) rows.Add(new KeyValuePair<long, string>(sqlite3_column_int64(query, 0), Marshal.PtrToStringUni(sqlite3_column_text16(query, 1)) ?? ""));
+            sqlite3_finalize(query);
+            return rows;
+        }
+
         public void Dispose() => sqlite3_close(handle);
 
         static byte[] Text(string value) => Encoding.UTF8.GetBytes(value + "\0");
@@ -422,6 +457,8 @@ namespace WinDevCleaner
         [DllImport("winsqlite3.dll")] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int length, out IntPtr query, IntPtr tail);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_step(IntPtr query);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_column_int(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern long sqlite3_column_int64(IntPtr query, int column);
+        [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_text16(IntPtr query, int column);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_finalize(IntPtr query);
         [DllImport("winsqlite3.dll")] static extern int sqlite3_close(IntPtr db);
     }

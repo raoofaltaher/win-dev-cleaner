@@ -24,6 +24,8 @@ function Sql([string]$file, [string]$sql) {     # returns the number of changed 
 }
 function New-File([string]$path, [string]$text) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)); [IO.File]::WriteAllText($path, $text) }
 
+. "$PSScriptRoot\logins.ps1"
+
 # Builds the fake profile. GONE = must disappear, STAY = must not change, PASSWORD = only after typing DELETE.
 function New-Profile([string]$name) {
     $root = "$base\$name"; $h = "$root\Users\Me"; $r = "$h\AppData\Roaming"; $l = "$h\AppData\Local"; $t = "$l\Temp"
@@ -35,7 +37,7 @@ function New-Profile([string]$name) {
     $p.Gone = "$r\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt", "$h\.bash_history", "$h\.python_history", "$h\.newtool_history", "$h\.bash_history-01234.tmp", "$h\custom\hist.txt",
         "$h\.ipython\profile_default\history.sqlite", "$r\nushell\history.txt", "$l\clink\clink_history", "$wt\buffer_1.txt", "$wt\elevated_2.txt",
         "$l\NuGet\v3-cache\a\b.nupkg", "$l\pip\cache\http-v2\a\b", "$l\pip\cache\wheels\c",
-        "$chrome\Default\Network\Cookies", "$chrome\Profile 1\Network\Cookies", "$chrome\Default\Local Storage\leveldb\1.ldb", "$chrome\Default\IndexedDB\https_site_0.indexeddb.leveldb\a", "$chrome\Default\Service Worker\CacheStorage\a",
+        "$chrome\Default\Network\Cookies", "$chrome\Profile 1\Network\Cookies", "$chrome\Default\Local Storage\leveldb\1.ldb", "$chrome\Default\IndexedDB\https_site_0.indexeddb.leveldb\a", "$chrome\Default\Service Worker\CacheStorage\a", "$chrome\Default\Network\Device Bound Sessions", "$chrome\Default\Vpn Tokens",
         "$opera\Network\Cookies", "$fire\Profiles\p1\cookies.sqlite", "$fire\Profiles\p1\storage\default\https+++site\a"
     $p.Caches = "$chrome\Default\Cache\Cache_Data\a", "$chrome\Profile 1\Code Cache\js\a", "$chrome\Default\Shared Dictionary\cache\a", "$chrome\GrShaderCache\a", "$chrome\component_crx_cache\a",
         "$opera\GPUCache\a", "$l\Opera Software\Opera Stable\Cache\Cache_Data\a", "$l\Mozilla\Firefox\Profiles\p1\cache2\a", "$l\Mozilla\Firefox\Profiles\p1\startupCache\a"
@@ -46,7 +48,7 @@ function New-Profile([string]$name) {
         "$chrome\Default\Bookmarks", "$chrome\Default\History", "$chrome\Default\Sessions\Tabs_1", "$chrome\Default\Local Extension Settings\abc\a", "$chrome\Default\Service Worker\Database\a", "$chrome\Default\Service Worker\ScriptCache\a",
         "$l\Opera Software\Opera Stable\other\a", "$r\Discord\Cache\Cache_Data\a",
         "$chrome\Default\IndexedDB\chrome-extension_abc_0.indexeddb.leveldb\a", "$fire\Profiles\p1\places.sqlite", "$fire\Profiles\p1\storage\default\moz-extension+++abc\a",
-        "$r\Discord\Network\Cookies", "$r\Discord\Local State", "$r\Thunderbird\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\ImapMail\a",
+        "$r\Discord\Local State", "$r\Thunderbird\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\ImapMail\a",
         "$root\outside\file.txt", "$root\Users\outside.txt"
     foreach ($f in $p.Gone + $p.Password) { New-File $f "GONE one`nGONE two`n" }
     foreach ($f in $p.Stay) { New-File $f "STAY password: x`n" }
@@ -74,6 +76,7 @@ function New-Profile([string]$name) {
     foreach ($e in 'Code', 'Cursor', 'pwsh') { foreach ($d in "$r\$e\User\globalStorage", "$r\$e\User\workspaceStorage\abc") {
         [void][IO.Directory]::CreateDirectory($d)
         [void](Sql "$d\state.vscdb" "PRAGMA encoding='UTF-8'; CREATE TABLE ItemTable(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB); INSERT INTO ItemTable VALUES('terminal.history.entries.commands','GONE'),('terminal.integrated.bufferState','$('GONE screen ' * 2000)'),('terminal.integrated.layoutInfo','STAY'),('workbench.x','STAY');")
+        if ($d -like '*globalStorage') { [void](Sql "$d\state.vscdb" "INSERT INTO ItemTable VALUES('secret://{x}','GONE'),('cursorAuth/accessToken','GONE');") }
         Copy-Item -LiteralPath "$d\state.vscdb" "$d\state.vscdb.backup"; $p.Databases += "$d\state.vscdb", "$d\state.vscdb.backup" } }
 
     # AI prompts, with bytes that are not valid UTF-8 and a last line without a line break. The keys are made up.
@@ -89,6 +92,7 @@ function New-Profile([string]$name) {
     foreach ($f in 'free1', "inuse$PID", 'left.del-tmp') { New-File "$l\npm-cache\_npx\$f\node_modules\a\b.js" 'x' }
     New-File "$root\tools\npm.cmd" "@echo off`r`nif `"%1`"==`"config`" echo $l\npm-cache`r`nif `"%2`"==`"verify`" echo Content garbage-collected: 3 (3145728 bytes)`r`n"
     New-File "$root\tools\uv.cmd" "@echo off`r`nif `"%2`"==`"dir`" echo $l\uv\cache`r`nif `"%2`"==`"prune`" del `"$l\uv\cache\a.bin`"`r`n"
+    if ($name -ne 'caches') { Add-Logins $p }
     New-File "$root\tools\docker.cmd" "@echo off`r`nif `"%1`"==`"context`" echo %FAKE_DOCKER%`r`nif `"%1`"==`"info`" echo 27.0`r`nif `"%2`"==`"df`" echo Images 1.5GB`r`nif `"%2`"==`"prune`" echo Total reclaimed space: 1.5GB& echo x> `"%~dp0prune-was-called`"`r`n"
     return $p
 }
@@ -135,9 +139,11 @@ function Test-Result($p, $run, [bool]$all) {
 
     # The log says what was done, but contains nothing that was removed and nothing that was typed by mistake.
     $log = if (Test-Path -LiteralPath $p.Log) { [IO.File]::ReadAllText($p.Log) } else { '' }
-    Check 'the log is complete' ($log -match 'terminals above\?.*\] y' -and $log -match 'uv\s+\.\.\.\r\n.*uv\s+3 MB -> 0 MB' -and $log -match 'Git Bash\s+cleared 6 commands' -and $log -match 'Done\. Freed' -and $run.Text -match 'Log: ')
+    Check 'the log is complete' ($log -match 'Type 1, 2 or 3: 3' -and $log -match 'uv\s+\.\.\.\r\n.*uv\s+3 MB -> 0 MB' -and $log -match 'Git Bash\s+cleared 6 commands' -and $log -match 'Done\. Freed' -and $run.Text -match 'Log: ')
     Check 'the log contains nothing private' ($log -notmatch 'GONE|ACCOUNTTOKEN|sk-|password: x|plain prompt|ordinary text')
     Check 'the log does not grow for ever' ($log.Length -lt 100KB)
+    Test-Logins $p $run $all
+    Check 'the check at the end sees the open editor, and nothing else' ($run.Text -match 'Checking again\s+(pwsh\s+still there: .*\s+){2}pwsh\s+still has a command history\s+Never touched' -or -not $all)
 }
 
 $user = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep 300 # inuse$PID" -PassThru -WindowStyle Hidden     # "uses" the npx package
@@ -148,27 +154,34 @@ try {
     # Without test mode the app would also clean the real Linux accounts of this computer.
     if ((Start-App (New-Profile 'empty-first') @() '--list').Text -match '\(Linux\)') { throw 'test mode is not active in this app' }
 
-    # Answers: caches, Docker, terminals, prompts, browsers, passwords, "press Enter when closed"
+    # Answers: 1 2 or 3, all or one by one, (browsers), passwords, (tools), what stays signed in, (terminals, prompts), programs the app does not know, chats, caches, Docker, "press Enter when closed"
     Write-Host 'Normal cleaning, passwords kept'
     $p = New-Profile 'normal'; $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
-    $run = Start-App $p 'y', 'y', 'y', '', 'y', '', 'sk-typed-by-mistake'; $lock.Close(); Test-Result $p $run $false; $normal = $run.Text
+    $run = Start-App $p '3', 'y', '', '', 'n', 'y', 'y', 'y', 'sk-typed-by-mistake'; $lock.Close(); Test-Result $p $run $false; $normal = $run.Text
     Check 'an unexpected answer is hidden in the log' ((Test-Path -LiteralPath $p.Log) -and ($normal = [IO.File]::ReadAllText($p.Log)) -match '\(something else\)')
 
     Write-Host 'Everything, also passwords and all prompts'
     $p = New-Profile 'everything'; New-File $p.Log ('old log ' * 150KB); $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
-    $run = Start-App $p 'y', 'y', 'y', 'ALL', 'y', 'DELETE', ''; $lock.Close(); Test-Result $p $run $true
+    $run = Start-App $p '3', 'n', 'y', 'DELETE', 'y', '', 'y', 'ALL', 'y', 'y', 'y', 'y', ''; $lock.Close(); Test-Result $p $run $true
 
     Write-Host 'Only caches: nobody is signed out, and an open browser is left alone'
     $p = New-Profile 'caches'; New-File "$($p.Roaming)\Mozilla\Firefox\Profiles\p1\parent.lock" ''; $lock = [IO.File]::Open("$($p.Roaming)\Mozilla\Firefox\Profiles\p1\parent.lock", 'Open', 'ReadWrite', 'None')
-    $run = Start-App $p 'y', 'n', 'n', 'n', 'n'; $lock.Close()
+    $run = Start-App $p '2', 'y', 'n'; $lock.Close()
     Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check 'the open browser is reported' ($run.Text -match 'Firefox\s+is open, maybe in the background, so its cache stays')
     foreach ($f in $p.Caches) { $open = $f -like '*Firefox*'; Check "cache, browser open=${open}: $f" ((Test-Gone $f) -ne $open) }
     $logins = @($p.Gone | Where-Object { $_ -match '\\(Network\\Cookies|cookies\.sqlite|Local Storage|IndexedDB)' }) + $p.Password; Check 'there are logins to look at' ($logins.Count -ge 10)
     foreach ($f in $logins) { Check "still signed in: $f" (-not (Test-Gone $f)) }
 
+    Write-Host 'Only logins: caches and Docker stay'
+    $p = New-Profile 'logins'; $run = Start-App $p '1', 'y', '', 'NoSuchTool, git', 'Git, docker', 'n', 'n', ''
+    Check 'a wrong name is asked again' ($run.Text -match 'Not in the list above: NoSuchTool\.'); Check 'Git and Docker stay signed in' ((Test-Path -LiteralPath "$($p.Home)\.git-credentials") -and (Test-Entry 'WinDevCleanerTest/git:x1') -and (Test-Entry 'WinDevCleanerTest/com.docker.x1') -and -not (Test-Entry 'WinDevCleanerTest/gh:x1'))
+    Check 'what stays on purpose is not reported as left' ($run.Text -notmatch '(Git|Docker)\s+still there')
+    Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check 'caches and Docker stay' ((Test-Path -LiteralPath "$($p.Local)\uv\cache\a.bin") -and -not (Test-Path -LiteralPath "$($p.Root)\tools\prune-was-called"))
+    Check 'the chat stays when the answer is no' ([IO.File]::ReadAllText($p.Chat).Contains('ghp_')); Check 'logins are gone' (-not (Test-Path -LiteralPath "$($p.Home)\.aws\credentials"))
+
     Write-Host 'Answering no, no keyboard, and --list change nothing'
     $p = New-Profile 'untouched'; $before = Get-Snapshot $p
-    foreach ($try in @{ a = 'n', 'n', 'n', 'n', 'n' }, @{ a = @() }, @{ a = @(); g = '--list' }) {
+    foreach ($try in @{ a = '3', 'n', 'n', 'n', 'n', 'N', 'n', 'n', 'n', 'n' }, @{ a = '1' }, @{ a = '' }, @{ a = 'y', 'y' }, @{ a = @() }, @{ a = @(); g = '--list' }) {
         $run = Start-App $p $try.a $try.g
         Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check "nothing changed with [$($try.a)] $($try.g)" ((Get-Snapshot $p) -eq $before)
     }
@@ -176,23 +189,23 @@ try {
 
     Write-Host 'Docker that controls another computer is left alone'
     foreach ($server in 'ssh://me@server', 'tcp://10.0.0.5:2376', 'npipe:////server/pipe/docker_engine') {
-        $run = Start-App $p @('n', 'y', 'n', 'n', 'n') -Docker $server
+        $run = Start-App $p @('2', 'n', 'y') -Docker $server
         Check "recognised: $server" ($run.Text -match 'Docker\s+controls another computer'); Check "not cleaned: $server" (-not (Test-Path -LiteralPath "$($p.Root)\tools\prune-was-called"))
     }
 
     Write-Host 'A PC with none of these programs'
-    $p = New-Profile 'empty'; New-File "$($p.Local)\Win-Dev-Cleaner" 'This file is in the way, so the log cannot be saved. The app must work anyway.'
-    $run = Start-App $p 'y', 'y', 'y', 'y', 'y'; Check 'it does not claim that a log was saved' ($run.Text -match 'Done\. Freed' -and $run.Text -notmatch 'Log: ')
+    Remove-TestLogins; $p = New-Profile 'empty'; New-File "$($p.Local)\Win-Dev-Cleaner" 'This file is in the way, so the log cannot be saved. The app must work anyway.'
+    $run = Start-App $p '3', 'y', 'y', 'y', 'y', 'y', 'y'; Check 'it does not claim that a log was saved' ($run.Text -match 'Done\. Freed' -and $run.Text -notmatch 'Log: ')
     Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check 'no step reported a problem' ($run.Text -notmatch 'problem')
     foreach ($n in 'uv', 'npm', 'npx', 'NuGet \(\.NET\)', 'pip \(Python\)', 'Docker') { Check "$n is reported as not found" ($run.Text -match "$n\s+not found, will be skipped") }
-    foreach ($n in 'Terminals', 'AI tools', 'Browsers') { Check "$n is reported as nothing found" ($run.Text -match "$n\s+nothing found, will be skipped") }
+    foreach ($n in 'Terminals', 'AI prompts', 'Browsers', 'Tools and apps') { Check "$n is reported as nothing found" ($run.Text -match "$n\s+nothing found, will be skipped") }
 
     if ($script:failed) { Write-Host "`n$($script:failed) checks failed. Output of the first run:`n$normal"; exit 1 }
     Write-Host "`nAll checks passed. This is the log of a run:`n$normal"
 } catch {
     Write-Host "The test itself stopped: $_ (line $($_.InvocationInfo.ScriptLineNumber))" -ForegroundColor Red; exit 1
 } finally {
-    $user | Stop-Process -Force -ErrorAction Ignore
+    $user | Stop-Process -Force -ErrorAction Ignore; Remove-TestLogins
     if (Test-Path -LiteralPath $base) {
         Get-ChildItem -LiteralPath $base -Recurse -Directory -Force | Where-Object LinkType | ForEach-Object { [IO.Directory]::Delete($_.FullName) }
         [IO.Directory]::Delete("\\?\$base", $true)

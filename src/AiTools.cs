@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace WinDevCleaner
 {
@@ -19,19 +18,11 @@ namespace WinDevCleaner
         static readonly List<string> pastes = new List<string>();       // long pasted texts that belong to Claude Code prompts
         static readonly HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Words such as "password:" or "TOKEN=", and the formats of well-known keys.
-        static readonly Regex Secret = new Regex(
-            @"(api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|token|secret|passw(or)?d|bearer|authorization)\\?[""']?\s*[:=]" +
-            @"|_(KEY|TOKEN|SECRET|PASSWORD|PASS|PAT)\s*=|\$env:\w*(KEY|TOKEN|SECRET|PASS|AUTH)\w*\s*=|(setx|export)\s+\w*(KEY|TOKEN|SECRET|PASSWORD)" +
-            @"|bearer\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}" +
-            @"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{30,}|fc-[a-f0-9]{32}|AIza[0-9A-Za-z_-]{35}" +
-            @"|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}|-----BEGIN [A-Z ]*PRIVATE KEY|://[^/\s:@""\\]+:[^/\s@""\\]+@",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
         public static List<string> Names => files.Select(f => f.Tool).Distinct().ToList();
 
         public static void Look()
         {
+            files.Clear(); pastes.Clear(); seen.Clear();
             var claude = Disk.Folders(Places.Home).Where(f => f.Name.StartsWith(".claude", StringComparison.OrdinalIgnoreCase)).Select(f => f.FullName).ToList();
             string moved = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             if (!string.IsNullOrEmpty(moved)) claude.Add(moved);
@@ -89,11 +80,18 @@ namespace WinDevCleaner
             {
                 try
                 {
-                    if ((everything || Secret.IsMatch(File.ReadAllText(paste))) && Disk.Delete(new FileInfo(paste), tally)) count++;
+                    if ((everything || Keys.InPrompt(File.ReadAllText(paste))) && Disk.Delete(new FileInfo(paste), tally)) count++;
                 }
                 catch (Exception e) when (Disk.IsFileProblem(e)) { }
             }
             if (count > 0) Ui.Row("Claude Code", "removed " + Ui.Count(count, "pasted text"));
+        }
+
+        /// <summary>Looks again after the cleaning and returns the tools that still have a prompt with a key.</summary>
+        public static List<string> Left()
+        {
+            Look();
+            return files.Where(f => Filter(f.Path, false, out _) > 0).Select(f => f.Tool).Distinct().ToList();
         }
 
         /// <summary>Finds lines that look like they contain a key. When asked, removes them; every other byte stays the same.</summary>
@@ -118,7 +116,7 @@ namespace WinDevCleaner
                     int newLine = Array.IndexOf(data, (byte)'\n', start);
                     end = newLine < 0 ? data.Length : newLine + 1;
                     total++;
-                    if (Secret.IsMatch(Encoding.UTF8.GetString(data, start, end - start))) found++;
+                    if (Keys.InPrompt(Encoding.UTF8.GetString(data, start, end - start))) found++;
                     else keep.Write(data, start, end - start);
                 }
                 if (remove && found > 0)

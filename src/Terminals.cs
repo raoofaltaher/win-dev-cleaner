@@ -4,8 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
-using Microsoft.Win32;
 
 namespace WinDevCleaner
 {
@@ -34,7 +32,6 @@ namespace WinDevCleaner
         static readonly List<HistoryFile> files = new List<HistoryFile>();
         static readonly List<FileInfo> screens = new List<FileInfo>();
         static readonly List<Editor> editors = new List<Editor>();
-        static readonly List<string> distros = new List<string>();
         static readonly HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Every terminal that has something saved. A Linux distro is listed without looking inside, because that starts it.</summary>
@@ -45,7 +42,7 @@ namespace WinDevCleaner
                 var names = files.Select(f => f.Tool).ToList();
                 if (screens.Count > 0) names.Add("Windows Terminal");
                 names.AddRange(editors.Where(e => e.Entries > 0).Select(e => e.Name));
-                names.AddRange(distros.Select(d => d + " (Linux)"));
+                names.AddRange(Linux.Distros.Select(d => d + " (Linux)"));
                 return names.Distinct().ToList();
             }
         }
@@ -54,6 +51,7 @@ namespace WinDevCleaner
 
         public static void Look()
         {
+            files.Clear(); screens.Clear(); editors.Clear(); seen.Clear();
             foreach (var f in Disk.Files(Path.Combine(Places.Roaming, @"Microsoft\Windows\PowerShell\PSReadLine")))
                 if (f.Name.EndsWith("_history.txt", StringComparison.OrdinalIgnoreCase)) Add("PowerShell", f.FullName);
 
@@ -82,7 +80,6 @@ namespace WinDevCleaner
 
             LookForSavedScreens();
             LookForEditors();
-            LookForLinux();
         }
 
         static IEnumerable<string> Homes()
@@ -175,17 +172,6 @@ namespace WinDevCleaner
 
         // ---------------------------------------------------------------- Linux (WSL)
 
-        static void LookForLinux()
-        {
-            if (Places.Testing) return;
-            using (var all = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss"))
-            {
-                foreach (string id in all?.GetSubKeyNames() ?? new string[0])
-                    using (var one = all.OpenSubKey(id))
-                        if (one?.GetValue("DistributionName") is string name && !Regex.IsMatch(name, "^(docker-desktop|rancher-desktop|podman-machine)")) distros.Add(name);
-            }
-        }
-
         /// <summary>Runs inside a distro as root, so it reaches every account. Mode is list, wipe or open. test.ps1 can pass its own PASSWD file.</summary>
         const string LinuxScript = """
             mode=$1; files=0; lines=0
@@ -225,17 +211,6 @@ namespace WinDevCleaner
             echo "TOTAL $files $lines"
             """;
 
-        /// <summary>Runs the script in all given distros at the same time and returns what each one printed.</summary>
-        static Dictionary<string, string> RunInLinux(IEnumerable<string> names, string mode)
-        {
-            string wsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
-            // No quotes around the name: wsl.exe would treat them as part of it.
-            // The empty first line catches an invisible mark that Windows can put in front when it uses UTF-8.
-            string script = "\n" + LinuxScript.Replace("\r\n", "\n") + "\n";
-            var runs = names.ToDictionary(n => n, n => Task.Run(() => Cmd.Run(wsl, "-d " + n + " -u root -e sh -s " + mode, 90, script).Text));
-            return runs.ToDictionary(r => r.Key, r => { try { return r.Value.Result; } catch (AggregateException) { return ""; } });
-        }
-
         // ---------------------------------------------------------------- questions and results
 
         /// <summary>Terminals that are open right now. Bash saves the commands of a window when that window closes.</summary>
@@ -248,10 +223,10 @@ namespace WinDevCleaner
             bool isShell(string program) => Regex.IsMatch(program, @"^(bash|mintty|zsh|fish)\.exe$", RegexOptions.IgnoreCase);
             if (shells.Any(p => isShell(p.Key) && !Regex.IsMatch(p.Value, @"\s-\w*c(\s|$)"))) open.Add("Git Bash");     // "bash -c" is a program, not a window
 
-            if (distros.Count > 0)
+            if (Linux.Distros.Count > 0)
             {
-                var running = Cmd.Run(Path.Combine(Environment.SystemDirectory, "wsl.exe"), "--list --running --quiet", 30).Text.Split('\n').Select(l => l.Trim()).ToList();
-                open.AddRange(RunInLinux(distros.Where(running.Contains), "open").Where(r => r.Value.Contains("OPEN")).Select(r => r.Key + " (Linux)"));
+                var running = Cmd.Run(Linux.Wsl, "--list --running --quiet", 30).Text.Split('\n').Select(l => l.Trim()).ToList();
+                open.AddRange(Linux.Run(Linux.Distros.Where(running.Contains), LinuxScript, "open").Where(r => r.Value.Contains("OPEN")).Select(r => r.Key + " (Linux)"));
             }
             return open;
         }
@@ -261,7 +236,7 @@ namespace WinDevCleaner
             foreach (var tool in files.GroupBy(f => f.Tool)) Ui.Row(tool.Key, tool.Any(f => f.Delete) ? "history database" : Ui.Count(tool.Sum(f => Lines(f.Path)), "saved command"));
             if (screens.Count > 0) Ui.Row("Windows Terminal", Ui.Count(screens.Count, "saved screen"));
             foreach (var e in editors.Where(e => e.Entries > 0)) Ui.Row(e.Name, Ui.Count(e.Entries, "saved entry", "saved entries") + (e.IsOpen ? ", open now" : ""));
-            foreach (var r in RunInLinux(distros, "list")) Ui.Row(r.Key + " (Linux)", Total(r.Value, out int lines) ? Ui.Count(lines, "saved command") : "did not answer");
+            foreach (var r in Linux.Run(Linux.Distros, LinuxScript, "list")) Ui.Row(r.Key + " (Linux)", Total(r.Value, out int lines) ? Ui.Count(lines, "saved command") : "did not answer");
         }
 
         public static void Clean()
@@ -311,9 +286,19 @@ namespace WinDevCleaner
                     + (notRebuilt > 0 ? ", not enough free space to remove older copies" : ""));
             }
 
-            if (distros.Count > 0) Ui.Busy("Linux");
-            foreach (var r in RunInLinux(distros, "wipe"))
+            if (Linux.Distros.Count > 0) Ui.Busy("Linux");
+            foreach (var r in Linux.Run(Linux.Distros, LinuxScript, "wipe"))
                 Ui.Row(r.Key + " (Linux)", !Total(r.Value, out int lines) ? "did not answer, skipped" : lines > 0 ? "cleared " + Ui.Count(lines, "command") : "nothing saved");
+        }
+
+        /// <summary>Looks again after the cleaning and returns the terminals that still have something saved.</summary>
+        public static List<string> Left()
+        {
+            Look();
+            var left = files.Select(f => f.Tool).Concat(editors.Where(e => e.Entries > 0).Select(e => e.Name)).ToList();
+            if (screens.Count > 0) left.Add("Windows Terminal");
+            left.AddRange(Linux.Run(Linux.Distros, LinuxScript, "list").Where(r => !Total(r.Value, out int lines) || lines > 0).Select(r => r.Key + " (Linux)"));
+            return left.Distinct().ToList();
         }
 
         static bool Total(string text, out int lines)

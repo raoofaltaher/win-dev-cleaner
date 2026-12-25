@@ -1,0 +1,161 @@
+# Where programs save their logins, tokens and API keys. One line = program | what to do | where, separated by commas.
+#
+#   delete    the file or folder contains nothing but the login
+#   keys      a settings file: only the keys, tokens and passwords inside are emptied, the settings stay
+#   script    a start-up file of a shell: only long random values after a name such as API_KEY= are emptied
+#   rows      rows of a database:  file > table, table
+#   session   an app built like a browser: its cookies and web storage
+#   windows   entries in the Windows Credential Manager
+#   registry  values in the registry:  key > value, value
+#   keep      never touched, only mentioned at the end, because deleting it would lose something for good
+#
+# ~ is the home folder, on Windows and in Linux (WSL). * stands for any text in one name. Lines without ~ are for Windows only.
+# Please add only places that you have confirmed in the documentation or source code of the program.
+
+# ---- shells, source code and packages
+Shell start-up files | script  | ~/.bashrc, ~/.bash_profile, ~/.profile, ~/.zshrc, ~/.zshenv, ~/.config/fish/config.fish, ~/Documents/PowerShell/*.ps1, ~/Documents/WindowsPowerShell/*.ps1
+GitHub CLI          | keys     | ~/.config/gh/hosts.yml, %APPDATA%/GitHub CLI/hosts.yml
+GitHub CLI          | windows  | gh:*
+GitHub Desktop      | windows  | GitHub - https://*, GitHub for Visual Studio*
+GitLab CLI          | keys     | ~/.config/glab-cli/config.yml, %LOCALAPPDATA%/glab-cli/config.yml
+GitLab CLI          | windows  | glab:*
+Git                 | delete   | ~/.git-credentials, ~/.config/git/credentials, ~/.gcm/dpapi_store
+Git                 | keys     | ~/.gitconfig, ~/.config/git/config
+Git                 | windows  | git:*
+npm                 | keys     | ~/.npmrc
+Yarn                | keys     | ~/.yarnrc.yml
+pnpm                | keys     | %LOCALAPPDATA%/pnpm/config/auth.ini, %LOCALAPPDATA%/pnpm/config/config.yaml, ~/.config/pnpm/auth.ini, ~/.config/pnpm/config.yaml, ~/.config/pnpm/rc
+Bun                 | keys     | ~/.bunfig.toml
+NuGet               | keys     | %APPDATA%/NuGet/NuGet.Config, %APPDATA%/NuGet/config/*.config, ~/.nuget/NuGet/NuGet.Config, ~/.config/NuGet/NuGet.Config
+pip                 | keys     | %APPDATA%/pip/pip.ini, ~/pip/pip.ini, ~/.config/pip/pip.conf, ~/.pip/pip.conf
+PyPI                | keys     | ~/.pypirc
+Poetry              | delete   | %APPDATA%/pypoetry/auth.toml, ~/.config/pypoetry/auth.toml
+Poetry              | windows  | poetry-repository-*
+uv                  | delete   | %APPDATA%/uv/credentials, %APPDATA%/uv/data/credentials, ~/.local/share/uv/credentials
+Conda               | delete   | ~/.anaconda/keyring
+Conda               | keys     | ~/.condarc, ~/.conda/.condarc, ~/.config/conda/.condarc
+Cargo               | delete   | ~/.cargo/credentials.toml, ~/.cargo/credentials
+Cargo               | windows  | cargo-registry:*
+RubyGems            | delete   | ~/.gem/credentials, ~/.local/share/gem/credentials
+Composer            | delete   | %APPDATA%/Composer/auth.json, ~/.config/composer/auth.json, ~/.composer/auth.json
+Maven               | keys     | ~/.m2/settings.xml
+
+# ---- containers, cloud and databases
+Docker              | keys     | ~/.docker/config.json
+Docker              | windows  | https://index.docker.io*, https://*.docker.io*, https://dhi.io*, com.docker.*
+Podman              | delete   | ~/.config/containers/auth.json
+Helm                | keys     | %APPDATA%/helm/registry/config.json, %APPDATA%/helm/repositories.yaml, ~/.config/helm/registry/config.json, ~/.config/helm/repositories.yaml
+Kubernetes          | keys     | ~/.kube/config
+AWS                 | delete   | ~/.aws/credentials, ~/.aws/sso/cache, ~/.aws/cli/cache, ~/.aws/login/cache, ~/.aws/boto/cache
+AWS                 | keys     | ~/.aws/config
+Azure               | delete   | ~/.azure/msal_token_cache.*, ~/.azure/msal_http_cache.bin, ~/.azure/service_principal_entries.*, ~/.azd/auth, ~/.local/.IdentityService/msal*, %LOCALAPPDATA%/.IdentityService/msal*
+Google Cloud        | delete   | %APPDATA%/gcloud/credentials.db, %APPDATA%/gcloud/access_tokens.db, %APPDATA%/gcloud/legacy_credentials, %APPDATA%/gcloud/application_default_credentials.json
+Google Cloud        | delete   | ~/.config/gcloud/credentials.db, ~/.config/gcloud/access_tokens.db, ~/.config/gcloud/legacy_credentials, ~/.config/gcloud/application_default_credentials.json
+Terraform           | delete   | %APPDATA%/terraform.d/credentials.tfrc.json, ~/.terraform.d/credentials.tfrc.json
+Terraform           | keys     | %APPDATA%/terraform.rc, ~/.terraformrc
+Pulumi              | delete   | ~/.pulumi/credentials.json
+Vercel              | delete   | %APPDATA%/com.vercel.cli/Data/auth.json, %APPDATA%/xdg.data/com.vercel.cli/auth.json, ~/.local/share/com.vercel.cli/auth.json, ~/.now/auth.json
+Vercel              | windows  | *.com.vercel.vercel-cli
+Netlify             | keys     | %APPDATA%/netlify/Config/config.json, ~/.netlify/config.json, ~/.config/netlify/config.json
+Netlify             | windows  | *.netlify-cli
+Cloudflare          | delete   | ~/.wrangler/config/*.toml, ~/.wrangler/config/*.enc, %APPDATA%/xdg.config/.wrangler/config/*.toml, %APPDATA%/xdg.config/.wrangler/config/*.enc
+Cloudflare          | delete   | ~/.config/.wrangler/config/*.toml, ~/.config/.wrangler/config/*.enc, ~/.cloudflared/cert.pem, ~/.cloudflared/*-token
+Cloudflare          | windows  | wrangler:*, *.wrangler
+Heroku and others   | delete   | ~/.netrc, ~/_netrc
+Fly.io              | keys     | ~/.fly/config.yml
+Railway             | keys     | ~/.railway/config.json
+Supabase            | delete   | ~/.supabase/access-token
+Supabase            | windows  | Supabase CLI:*, *.Supabase CLI
+Firebase and others | keys     | ~/.config/configstore/*.json
+Stripe              | keys     | ~/.config/stripe/config.toml
+Stripe              | delete   | ~/.config/stripe/credentials.json
+Stripe              | windows  | StripeCLI:*
+Twilio              | keys     | ~/.twilio-cli/config.json
+DigitalOcean        | keys     | %APPDATA%/doctl/config.yaml, ~/.config/doctl/config.yaml
+Hetzner             | keys     | %APPDATA%/hcloud/cli.toml, ~/.config/hcloud/cli.toml
+Databricks          | keys     | ~/.databrickscfg
+Databricks          | delete   | ~/.databricks/token-cache.json
+Databricks          | windows  | databricks-cli:*
+Snowflake           | keys     | ~/.snowflake/config.toml, ~/.snowflake/connections.toml, %LOCALAPPDATA%/snowflake/config.toml, %LOCALAPPDATA%/snowflake/connections.toml
+Snowflake           | delete   | ~/.cache/snowflake/credential_cache_v1.json
+Doppler             | keys     | ~/.doppler/.doppler.yaml
+Doppler             | delete   | ~/.doppler/fallback
+Doppler             | windows  | doppler-cli:*
+Infisical           | windows  | infisical-cli:*
+Vault               | delete   | ~/.vault-token
+Sentry              | keys     | ~/.sentryclirc
+Expo                | keys     | ~/.expo/state.json
+Shopify             | keys     | %APPDATA%/shopify-cli-kit-nodejs/Config/config.json, ~/.config/shopify-cli-kit-nodejs/config.json
+Salesforce          | delete   | ~/.sfdx/key.json, ~/.sfdx/*@*.json
+Slack CLI           | delete   | ~/.slack/credentials.json
+MinIO               | keys     | ~/mc/config.json, ~/.mc/config.json
+PostgreSQL          | delete   | %APPDATA%/postgresql/pgpass.conf, ~/.pgpass
+pgAdmin             | windows  | pgAdmin4*
+MySQL               | delete   | %APPDATA%/MySQL/.mylogin.cnf, ~/.mylogin.cnf
+MySQL               | keys     | ~/.my.cnf
+
+# ---- AI tools and models
+Claude Code         | delete   | ~/.claude*/.credentials.json
+Claude Code         | keys     | ~/.claude.json, ~/.claude*/.claude.json, ~/.claude*/settings.json, ~/.claude*/settings.local.json, ~/.claude*/config.json
+Codex               | delete   | ~/.codex/auth.json, ~/.codex/.credentials.json
+Codex               | keys     | ~/.codex/config.toml
+Codex               | windows  | *.Codex Auth, *.Codex MCP Credentials, *.codex
+Gemini CLI          | delete   | ~/.gemini/oauth_creds.json, ~/.gemini/mcp-oauth-tokens.json, ~/.gemini/gemini-credentials.json
+Gemini CLI          | keys     | ~/.gemini/.env, ~/.gemini/settings.json
+Gemini CLI          | windows  | gemini-cli-*, gemini:*
+OpenCode            | delete   | ~/.local/share/opencode/auth.json, ~/.local/share/opencode/mcp-auth.json
+OpenCode            | rows     | ~/.local/share/opencode/opencode.db > credential, env_secret, control_account, account
+OpenCode            | keys     | ~/.config/opencode/opencode.json, ~/.config/opencode/opencode.jsonc, ~/.config/opencode/config.json
+Qwen Code           | delete   | ~/.qwen/oauth_creds.json, ~/.qwen/mcp-oauth-tokens.json
+Qwen Code           | keys     | ~/.qwen/.env, ~/.qwen/settings.json
+GitHub Copilot      | delete   | ~/.config/github-copilot/apps.json, ~/.config/github-copilot/hosts.json, %LOCALAPPDATA%/github-copilot/apps.json, %LOCALAPPDATA%/github-copilot/hosts.json, ~/.copilot/mcp-oauth-config
+GitHub Copilot      | keys     | ~/.copilot/config.json, ~/.copilot/mcp-config.json
+GitHub Copilot      | windows  | copilot-cli*, copilot-mcp-oauth*, *.github-copilot-app
+Cursor              | keys     | ~/.cursor/mcp.json
+Aider               | delete   | ~/.aider/oauth-keys.env
+Aider               | keys     | ~/.aider.conf.yml, ~/.env
+Goose               | delete   | %APPDATA%/Block/goose/config/secrets.yaml, ~/.config/goose/secrets.yaml
+Goose               | windows  | secrets.goose*
+Continue            | keys     | ~/.continue/config.yaml, ~/.continue/config.json, ~/.continue/.env
+Crush               | keys     | %LOCALAPPDATA%/crush/crush.json, ~/.config/crush/crush.json, ~/.local/share/crush/crush.json
+MCP servers         | delete   | ~/.mcp-auth
+LM Studio           | delete   | ~/.lmstudio/credentials
+Hugging Face        | delete   | ~/.cache/huggingface/token, ~/.cache/huggingface/stored_tokens, ~/.huggingface/token
+Kaggle              | delete   | ~/.kaggle/kaggle.json, ~/.kaggle/access_token, ~/.kaggle/credentials.json, ~/.config/kaggle/kaggle.json
+Replicate           | delete   | ~/.config/replicate/hosts
+Modal               | keys     | ~/.modal.toml
+
+# ---- apps. Every app that is built like a browser is also found without a line here, then only its cookies are removed.
+VS Code and similar | keys     | %APPDATA%/*/User/settings.json, %APPDATA%/*/User/mcp.json
+Zed                 | windows  | zed:*
+Claude Desktop      | keys     | %APPDATA%/Claude/claude_desktop_config.json
+Discord             | session  | %APPDATA%/discord, %APPDATA%/discordptb, %APPDATA%/discordcanary
+Slack               | session  | %APPDATA%/Slack, %LOCALAPPDATA%/Packages/91750D7E.Slack_*/LocalCache/Roaming/Slack
+Notion              | session  | %APPDATA%/Notion
+Teams (old)         | session  | %APPDATA%/Microsoft/Teams
+Steam browser       | session  | %LOCALAPPDATA%/Steam/htmlcache/Default
+Playwright browsers | session  | %LOCALAPPDATA%/ms-playwright*/*/Default
+FileZilla           | keys     | %APPDATA%/FileZilla/sitemanager.xml, %APPDATA%/FileZilla/recentservers.xml, %APPDATA%/FileZilla/filezilla.xml
+WinSCP              | registry | Software/Martin Prikryl/WinSCP 2/Sessions/* > Password
+OpenVPN             | registry | Software/OpenVPN-GUI/configs/* > auth-data, key-data
+Remote Desktop      | windows  | TERMSRV/*
+Microsoft Office    | windows  | MicrosoftOffice*
+Minecraft           | windows  | MCLMS/*, MCLMS|*
+
+# ---- never touched
+SSH keys            | keep     | ~/.ssh
+GPG keys            | keep     | ~/.gnupg/private-keys-v1.d, %APPDATA%/gnupg/private-keys-v1.d
+rclone              | keep     | %APPDATA%/rclone/rclone.conf, ~/.config/rclone/rclone.conf
+s3cmd               | keep     | %APPDATA%/s3cmd.ini, ~/.s3cfg
+Cloudflare tunnels  | keep     | ~/.cloudflared/*.json
+Ollama key          | keep     | ~/.ollama/id_ed25519
+Telegram            | keep     | %APPDATA%/Telegram Desktop/tdata
+Signal              | keep     | %APPDATA%/Signal
+Steam               | keep     | %ProgramFiles(x86)%/Steam/config/loginusers.vdf
+1Password           | keep     | %LOCALAPPDATA%/1Password
+Bitwarden           | keep     | %APPDATA%/Bitwarden, %LOCALAPPDATA%/Packages/8bitSolutionsLLC.bitwardendesktop_*
+Termius             | keep     | %APPDATA%/Termius
+Crypto wallets      | keep     | %APPDATA%/Exodus, %APPDATA%/Electrum/wallets, %APPDATA%/atomic, %APPDATA%/Ledger Live, %APPDATA%/Bitcoin/wallets
+Microsoft account   | keep     | %LOCALAPPDATA%/Microsoft/OneAuth, %LOCALAPPDATA%/Microsoft/TokenBroker/Cache
+Password managers   | keep-windows | 1Password*, Bitwarden*, Termius/*, KeePass*, LastPass*, Dashlane*
+Windows itself      | keep-windows | MicrosoftAccount:*, WindowsLive:*, SSO_POP*, XboxLive*, Xbl*, OneDrive*, virtualapp/*, MSIX*

@@ -54,11 +54,13 @@ namespace WinDevCleaner
         static readonly string[] ChromiumSessions =
         {
             @"Network\Cookies", @"Network\Cookies-journal", "Cookies", "Cookies-journal", @"Network\Trust Tokens", @"Network\Trust Tokens-journal",
+            @"Network\Device Bound Sessions", @"Network\Device Bound Sessions-journal", "Vpn Tokens", "Vpn Tokens-journal", "auth_account",
             "Local Storage", "Session Storage", @"Service Worker\CacheStorage", "File System", "WebStorage",
         };
         static readonly string[] ChromiumPasswords =
         {
             "Login Data", "Login Data-journal", "Login Data For Account", "Login Data For Account-journal", "Web Data", "Web Data-journal",
+            "Account Web Data", "Account Web Data-journal",
         };
         static readonly string[] FirefoxSessions =
         {
@@ -68,6 +70,10 @@ namespace WinDevCleaner
         {
             "logins.json", "logins-backup.json", "key4.db", "formhistory.sqlite", "formhistory.sqlite-wal", "autofill-profiles.json",
         };
+
+        // The history stays, but some addresses in it contain a login token.
+        static readonly string[] ChromiumAddresses = { "History", "Favicons", "Top Sites", "Shortcuts", "Network Action Predictor" };
+        static readonly string[] FirefoxAddresses = { "places.sqlite", "favicons.sqlite" };
 
         public static List<string> Names => found.Select(b => b.Name).ToList();
 
@@ -121,7 +127,7 @@ namespace WinDevCleaner
 
         static IEnumerable<string> Profiles(string folder)
         {
-            return Disk.Folders(folder).Where(f => f.Name == "Default" || f.Name.StartsWith("Profile ")).Select(f => f.FullName);
+            return Disk.Folders(folder).Where(f => f.Name == "Default" || f.Name.StartsWith("Profile ") || f.Name == "Guest Profile" || f.Name == "System Profile").Select(f => f.FullName);
         }
 
         static void Add(string folder, List<string> profiles, string shared)
@@ -138,11 +144,21 @@ namespace WinDevCleaner
             });
         }
 
+        static string UnderLocal(string folder) =>
+            folder.StartsWith(Places.Roaming + "\\", StringComparison.OrdinalIgnoreCase) ? Places.Local + folder.Substring(Places.Roaming.Length) : null;
+
+        /// <summary>True for a folder that belongs to one of these browsers, so nobody else has to look into it.</summary>
+        public static bool Owns(string folder)
+        {
+            var roots = found.SelectMany(b => b.IsFirefox ? b.Profiles.Select(Path.GetDirectoryName) : new[] { b.Shared }).Select(Disk.Plain).ToList();
+            return roots.Concat(roots.Select(UnderLocal)).Any(r => r != null && (folder + "\\").StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary>The caches that exist. Some browsers, such as Opera and Firefox, keep the profile under Roaming but the cache in the same place under Local.</summary>
         static IEnumerable<string> Caches(Browser browser)
         {
             var folders = browser.Profiles.Concat(new[] { browser.Shared }).Where(f => f != null).Select(Disk.Plain).Distinct().ToList();
-            var underLocal = folders.Where(f => f.StartsWith(Places.Roaming + "\\", StringComparison.OrdinalIgnoreCase)).Select(f => Places.Local + f.Substring(Places.Roaming.Length));
+            var underLocal = folders.Select(UnderLocal).Where(f => f != null);
             return folders.Concat(underLocal).SelectMany(f => (browser.IsFirefox ? FirefoxCaches : ChromiumCaches).Select(name => Path.Combine(f, name))).Where(Directory.Exists);
         }
 
@@ -168,11 +184,16 @@ namespace WinDevCleaner
                 var tally = new Tally();
                 foreach (string cache in Caches(browser).ToList()) Disk.Delete(cache, tally);
                 if (signOut)
+                {
+                    // Before every update Chrome, Edge and Brave copy the whole profile to this folder, with the logins and passwords of that day.
+                    if (browser.Shared != null) Disk.Delete(Path.Combine(browser.Shared, "Snapshots"), tally);
                     foreach (string profile in browser.Profiles)
                     {
                         if (browser.IsFirefox) CleanFirefox(profile, passwordsToo, tally);
                         else CleanChromium(profile, passwordsToo, tally);
+                        foreach (string file in browser.IsFirefox ? FirefoxAddresses : ChromiumAddresses) CleanAddresses(Path.Combine(profile, file), tally);
                     }
+                }
                 Ui.Row(browser.Name, (signOut ? "signed out, " : "cache: ") + tally + (passwordsToo ? ", also saved passwords and autofill" : "")
                     + (tally.Skipped > 0 ? ". Close it and run this again" : ""));
             }
@@ -203,6 +224,36 @@ namespace WinDevCleaner
             foreach (string item in FirefoxSessions) Disk.Delete(Path.Combine(profile, item), tally);
             foreach (var site in Disk.Folders(Path.Combine(profile, @"storage\default")).Where(f => !f.Name.StartsWith("moz-extension"))) Disk.Delete(site.FullName, tally);
             if (passwordsToo) foreach (string item in FirefoxPasswords) Disk.Delete(Path.Combine(profile, item), tally);
+        }
+
+        /// <summary>Cuts login tokens out of the web addresses in the history. The rest of the address and the history stay.</summary>
+        static void CleanAddresses(string path, Tally tally)
+        {
+            if (!File.Exists(path)) return;
+            using (var db = Database.Open(path))
+            {
+                if (db == null) { tally.Skipped++; return; }
+                bool changed = false;
+                foreach (string table in db.Texts("SELECT 0, name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE '%WITHOUT ROWID%' AND sql NOT LIKE '%VIRTUAL TABLE%'").Select(t => t.Value).ToList())
+                    foreach (string column in db.Texts("SELECT 0, name FROM pragma_table_info('" + table + "') WHERE type LIKE '%CHAR%' OR type LIKE '%TEXT%'").Select(c => c.Value).ToList())
+                        foreach (var row in db.Texts("SELECT rowid, \"" + column + "\" FROM \"" + table + "\" WHERE \"" + column + "\" LIKE '%://%'").ToList())
+                        {
+                            string clean = Keys.EmptyAddress(row.Value);
+                            if (clean == row.Value) continue;
+                            if (!changed) { changed = true; db.Run("PRAGMA secure_delete=ON"); }
+                            if (!db.Run("UPDATE \"" + table + "\" SET \"" + column + "\" = '" + clean.Replace("'", "''") + "' WHERE rowid = " + row.Key))
+                                db.Run("DELETE FROM \"" + table + "\" WHERE rowid = " + row.Key);       // the same address without the token exists already
+                        }
+                if (changed && !(db.Run("VACUUM") && db.Run("PRAGMA wal_checkpoint(TRUNCATE)"))) tally.Skipped++;
+            }
+        }
+
+        /// <summary>Looks again after signing out and returns the browsers that still have a file with logins.</summary>
+        public static List<string> Left(bool passwordsToo)
+        {
+            bool has(string profile, IEnumerable<string> items) => items.Any(i => File.Exists(Path.Combine(profile, i)) || Disk.FilesBelow(Path.Combine(profile, i)).Any());
+            return found.Where(b => b.Shared != null && Directory.Exists(Path.Combine(b.Shared, "Snapshots")) || b.Profiles.Any(p =>
+                has(p, b.IsFirefox ? FirefoxSessions : ChromiumSessions) || passwordsToo && has(p, b.IsFirefox ? FirefoxPasswords : ChromiumPasswords))).Select(b => b.Name).ToList();
         }
 
         static void Close()

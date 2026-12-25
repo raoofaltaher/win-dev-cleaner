@@ -38,9 +38,11 @@ jobs:
           npx --yes cowsay 'something for npx to clean'
           Set-Content old.txt 'something for the Recycle Bin'; Add-Type -AssemblyName Microsoft.VisualBasic
           [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("$pwd\old.txt", 'OnlyErrorDialogs', 'SendToRecycleBin')
-          $output = @('y') * 12 | ./out/Win-Dev-Cleaner.exe
+          Set-Content ~/.git-credentials 'https://me:something-to-remove@example.com'; cmdkey /generic:gh:example.com:me /user:me /pass:something-to-remove
+          $output = @('3', 'y', '', '') + @('y') * 12 | ./out/Win-Dev-Cleaner.exe
           $output
           if ($LASTEXITCODE -or $output -match 'problem' -or -not ($output -match 'Recycle Bin\s+emptied \(')) { exit 1 }
+          if ((Test-Path ~/.git-credentials) -or (cmdkey /list) -match 'gh:example') { throw 'a login is still there' }
 
       - name: Check the version and the icon before a release
         if: startsWith(github.ref, 'refs/tags/')
@@ -55,10 +57,23 @@ jobs:
           name: Win-Dev-Cleaner
           path: out/Win-Dev-Cleaner.exe
 
+  # The part that runs inside Linux (WSL), on a normal and on a very small Linux
+  linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Win-Dev-Cleaner
+      - run: pwsh test/linux.ps1 Win-Dev-Cleaner.exe linux-test.sh
+      - run: sudo sh linux-test.sh
+      - run: docker run --rm -v "$PWD/linux-test.sh:/test.sh:ro" alpine sh /test.sh
+
   # Pushing a tag such as v1.0.0 publishes the tested file as a release.
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -78,7 +93,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
-            Download Win-Dev-Cleaner.exe, double-click it and answer the questions. You do not need to install anything.
+            Removes saved logins, tokens and API keys from your PC, and frees space. Download Win-Dev-Cleaner.exe, double-click it and answer the questions. You do not need to install anything.
 
             Windows may warn you, because the app is new and not signed. [What to do, and how to check the file](${{ github.server_url }}/${{ github.repository }}#windows-may-warn-you).
 
