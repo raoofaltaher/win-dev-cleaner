@@ -132,6 +132,9 @@ function Test-Result($p, $run, [bool]$all) {
 
 $user = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep 300 # inuse$PID" -PassThru -WindowStyle Hidden     # "uses" the npx package
 try {
+    # People download only this one file, so it has to work without anything else that was built next to it.
+    $App = (Copy-Item -LiteralPath $App -Destination ([IO.Directory]::CreateDirectory("$base\app").FullName) -PassThru).FullName
+
     # Without test mode the app would also clean the real Linux accounts of this computer.
     if ((Start-App (New-Profile 'empty-first') @() '--list').Text -match '\(Linux\)') { throw 'test mode is not active in this app' }
 

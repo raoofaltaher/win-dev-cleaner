@@ -19,6 +19,8 @@ namespace WinDevCleaner
                 Console.WriteLine("Win-Dev-Cleaner            look for things to clean, then ask before removing anything");
                 Console.WriteLine("Win-Dev-Cleaner --list     only show what is found, change nothing");
                 Console.WriteLine("Win-Dev-Cleaner --version  show the version");
+                Console.WriteLine();
+                Console.WriteLine("The icon \"Geology\" is designed by Magnific from Flaticon (www.flaticon.com).");
                 return args.Length == 1 && args[0] == "--help" ? 0 : 2;
             }
 

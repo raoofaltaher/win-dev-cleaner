@@ -19,6 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The licence of the icon allows using it in the app, but not sharing the icon file. So it is not in the code but stored as a secret.
+      - name: Add the icon
+        shell: pwsh
+        run: if ($env:APP_ICON) { [IO.File]::WriteAllBytes("$pwd/src/app.ico", [Convert]::FromBase64String($env:APP_ICON)) }
+        env:
+          APP_ICON: ${{ secrets.APP_ICON }}
+
       - name: Build
         run: dotnet build src -c Release -o out
 
@@ -33,10 +40,12 @@ jobs:
           $output
           if ($LASTEXITCODE -or $output -match 'problem') { exit 1 }
 
-      - name: Check that the version matches the tag
+      - name: Check the version and the icon before a release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
-        run: if ("v$(./out/Win-Dev-Cleaner.exe --version)" -ne $env:GITHUB_REF_NAME) { throw 'Change the version in src/Win-Dev-Cleaner.csproj first.' }
+        run: |
+          if ("v$(./out/Win-Dev-Cleaner.exe --version)" -ne $env:GITHUB_REF_NAME) { throw 'Change the version in src/Win-Dev-Cleaner.csproj first.' }
+          if (-not (Test-Path src/app.ico)) { throw 'The icon is missing. Add it again as the secret APP_ICON.' }
 
       - uses: actions/upload-artifact@v7
         if: matrix.os == 'windows-2025'
@@ -51,10 +60,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: Win-Dev-Cleaner
-      - run: gh release create "$GITHUB_REF_NAME" Win-Dev-Cleaner.exe --repo "$GITHUB_REPOSITORY" --title "Win Dev Cleaner ${GITHUB_REF_NAME#v}" --notes "Download Win-Dev-Cleaner.exe, double-click it and answer the questions. GitHub built and tested this file from the source code."
+
+      # Signed proof that this file was built here from this code. Anyone can check it with "gh attestation verify".
+      - uses: actions/attest@v4
+        with:
+          subject-path: Win-Dev-Cleaner.exe
+
+      - run: gh release create "$GITHUB_REF_NAME" Win-Dev-Cleaner.exe --repo "$GITHUB_REPOSITORY" --title "Win Dev Cleaner ${GITHUB_REF_NAME#v}" --notes "$NOTES"
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            Download Win-Dev-Cleaner.exe, double-click it and answer the questions. You do not need to install anything.
+
+            Windows may warn you, because the app is new and not signed. [What to do, and how to check the file](${{ github.server_url }}/${{ github.repository }}#windows-may-warn-you).
+
+            GitHub built and tested this file from the source code.

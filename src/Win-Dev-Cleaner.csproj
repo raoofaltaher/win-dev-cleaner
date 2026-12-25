@@ -1,18 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- .NET Framework 4.8 is part of Windows 10 and 11, so the result is one small .exe that needs nothing installed. -->
+  <!-- .NET Framework 4.7.2 or newer is part of Windows 10 (since 2018) and 11, so the result is one small .exe that needs nothing installed. -->
   <PropertyGroup>
-    <TargetFramework>net48</TargetFramework>
+    <TargetFramework>net472</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>Win-Dev-Cleaner</AssemblyName>
     <RootNamespace>WinDevCleaner</RootNamespace>
     <LangVersion>12</LangVersion>
     <Prefer32Bit>false</Prefer32Bit>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- The licence of the icon does not allow sharing the icon file. Without it the app gets the standard Windows icon. -->
+    <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
 
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>Win Dev Cleaner</Product>
     <AssemblyTitle>Win Dev Cleaner</AssemblyTitle>
     <Authors>RAOOF A.</Authors>

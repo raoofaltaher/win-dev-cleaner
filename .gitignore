@@ -1,3 +1,6 @@
 bin/
 obj/
 out/
+
+# The licence of the icon does not allow sharing the icon file, only using it in the app.
+src/app.ico
