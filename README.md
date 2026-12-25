@@ -1,6 +1,6 @@
 # Win Dev Cleaner
 
-A small Windows app that frees space on your C: drive and removes the API keys and logins that terminals and browsers leave behind. One file, no installation.
+A small Windows app that frees space on your system drive and removes the API keys and logins that terminals and browsers leave behind. One file, no installation.
 
 ## Why I built it
 
