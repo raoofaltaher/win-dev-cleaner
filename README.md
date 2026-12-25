@@ -30,6 +30,8 @@ It works on Windows 10 and 11. You do not need to install anything else.
 
 To only see what it finds, without changing anything, run `Win-Dev-Cleaner.exe --list` in a terminal.
 
+After a cleaning it saves a log on your PC: `%LOCALAPPDATA%\Win-Dev-Cleaner\log.txt`. The log says what was removed, but never contains your commands, keys or passwords, and it is not sent anywhere.
+
 ## Windows may warn you
 
 Windows warns about new apps that are not signed. It does not mean that it found a virus. Signing costs money every year, and this app is free.

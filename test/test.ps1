@@ -28,7 +28,7 @@ function New-File([string]$path, [string]$text) { [void][IO.Directory]::CreateDi
 function New-Profile([string]$name) {
     $root = "$base\$name"; $h = "$root\Users\Me"; $r = "$h\AppData\Roaming"; $l = "$h\AppData\Local"; $t = "$l\Temp"
     [void][IO.Directory]::CreateDirectory($t); [void][IO.Directory]::CreateDirectory($r); [void][IO.Directory]::CreateDirectory("$root\tools")
-    $p = @{ Root = $root; Home = $h; Roaming = $r; Local = $l; Temp = $t; Gone = @(); Stay = @(); Password = @(); Databases = @(); Prompts = @() }
+    $p = @{ Root = $root; Home = $h; Roaming = $r; Local = $l; Temp = $t; Log = "$l\Win-Dev-Cleaner\log.txt"; Gone = @(); Stay = @(); Password = @(); Databases = @(); Prompts = @() }
     if ($name -like 'empty*') { return $p }
 
     $chrome = "$l\Google\Chrome\User Data"; $opera = "$r\Opera Software\Opera Stable"; $fire = "$r\Mozilla\Firefox"; $wt = "$l\Packages\Microsoft.WindowsTerminal_x\LocalState"
@@ -128,6 +128,12 @@ function Test-Result($p, $run, [bool]$all) {
     Check 'npx: the package in use is kept' (Test-Path -LiteralPath "$($p.Local)\npm-cache\_npx\inuse$PID\node_modules\a\b.js")
     Check 'uv was cleaned' (Test-Gone "$($p.Local)\uv\cache\a.bin")
     Check 'Docker was cleaned' (Test-Path -LiteralPath "$($p.Root)\tools\prune-was-called")
+
+    # The log says what was done, but contains nothing that was removed and nothing that was typed by mistake.
+    $log = if (Test-Path -LiteralPath $p.Log) { [IO.File]::ReadAllText($p.Log) } else { '' }
+    Check 'the log is complete' ($log -match 'terminals above\?.*\] y' -and $log -match 'uv\s+\.\.\.\r\n.*uv\s+3 MB -> 0 MB' -and $log -match 'Git Bash\s+cleared 6 commands' -and $log -match 'Done\. Freed' -and $run.Text -match 'Log: ')
+    Check 'the log contains nothing private' ($log -notmatch 'GONE|ACCOUNTTOKEN|sk-|password: x|plain prompt|ordinary text')
+    Check 'the log does not grow for ever' ($log.Length -lt 100KB)
 }
 
 $user = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep 300 # inuse$PID" -PassThru -WindowStyle Hidden     # "uses" the npx package
@@ -141,10 +147,11 @@ try {
     # Answers: caches, Docker, terminals, prompts, browsers, passwords, "press Enter when closed"
     Write-Host 'Normal cleaning, passwords kept'
     $p = New-Profile 'normal'; $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
-    $run = Start-App $p 'y', 'y', 'y', '', 'y', '', ''; $lock.Close(); Test-Result $p $run $false; $normal = $run.Text
+    $run = Start-App $p 'y', 'y', 'y', '', 'y', '', 'sk-typed-by-mistake'; $lock.Close(); Test-Result $p $run $false; $normal = $run.Text
+    Check 'an unexpected answer is hidden in the log' ((Test-Path -LiteralPath $p.Log) -and ($normal = [IO.File]::ReadAllText($p.Log)) -match '\(something else\)')
 
     Write-Host 'Everything, also passwords and all prompts'
-    $p = New-Profile 'everything'; $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
+    $p = New-Profile 'everything'; New-File $p.Log ('old log ' * 150KB); $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
     $run = Start-App $p 'y', 'y', 'y', 'ALL', 'y', 'DELETE', ''; $lock.Close(); Test-Result $p $run $true
 
     Write-Host 'Answering no, no keyboard, and --list change nothing'
@@ -162,13 +169,14 @@ try {
     }
 
     Write-Host 'A PC with none of these programs'
-    $p = New-Profile 'empty'; $run = Start-App $p 'y', 'y', 'y', 'y', 'y'
+    $p = New-Profile 'empty'; New-File "$($p.Local)\Win-Dev-Cleaner" 'This file is in the way, so the log cannot be saved. The app must work anyway.'
+    $run = Start-App $p 'y', 'y', 'y', 'y', 'y'; Check 'it does not claim that a log was saved' ($run.Text -match 'Done\. Freed' -and $run.Text -notmatch 'Log: ')
     Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check 'no step reported a problem' ($run.Text -notmatch 'problem')
     foreach ($n in 'uv', 'npm', 'npx', 'NuGet \(\.NET\)', 'pip \(Python\)', 'Docker') { Check "$n is reported as not found" ($run.Text -match "$n\s+not found, will be skipped") }
     foreach ($n in 'Terminals', 'AI tools', 'Browsers') { Check "$n is reported as nothing found" ($run.Text -match "$n\s+nothing found, will be skipped") }
 
     if ($script:failed) { Write-Host "`n$($script:failed) checks failed. Output of the first run:`n$normal"; exit 1 }
-    Write-Host "`nAll checks passed. This is what a run looks like:`n$normal"
+    Write-Host "`nAll checks passed. This is the log of a run:`n$normal"
 } catch {
     Write-Host "The test itself stopped: $_ (line $($_.InvocationInfo.ScriptLineNumber))" -ForegroundColor Red; exit 1
 } finally {

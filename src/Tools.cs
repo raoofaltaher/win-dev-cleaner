@@ -41,9 +41,10 @@ namespace WinDevCleaner
         /// <summary>Shows what the app is working on, until the result takes its place.</summary>
         public static void Busy(string name)
         {
+            string text = "    " + name.PadRight(20) + " ...";
+            if (Log.Started) Log.Add(text);
             if (Console.IsOutputRedirected) return;
             EndBusy();
-            string text = "    " + name.PadRight(20) + " ...";
             Console.Write(text);
             busy = text.Length;
         }
@@ -60,6 +61,7 @@ namespace WinDevCleaner
             Console.ForegroundColor = color;
             Console.WriteLine(text);
             Console.ResetColor();
+            Log.Add(text);
         }
 
         public static void Title(string text)
@@ -77,9 +79,13 @@ namespace WinDevCleaner
         public static string Ask(string question)
         {
             Console.Write("  " + question + " ");
-            string answer = Console.ReadLine();
+            string answer = Console.ReadLine()?.Trim();
             if (answer == null) Console.WriteLine();
-            return answer?.Trim();
+
+            // Only expected answers go into the log, because someone could paste a password here by mistake.
+            bool expected = new[] { "y", "yes", "n", "no", "ALL", "DELETE" }.Contains(answer, StringComparer.OrdinalIgnoreCase);
+            Log.Add("  " + question + " " + (answer == null ? "(no keyboard)" : answer == "" ? "(Enter)" : expected ? answer : "(something else)"));
+            return answer;
         }
 
         public static bool Yes(string question, bool enterMeansYes = false)

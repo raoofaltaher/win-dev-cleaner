@@ -20,6 +20,7 @@ namespace WinDevCleaner
                 Console.WriteLine("Win-Dev-Cleaner --list     only show what is found, change nothing");
                 Console.WriteLine("Win-Dev-Cleaner --version  show the version");
                 Console.WriteLine();
+                Console.WriteLine("After a cleaning, a log is saved in " + Log.FilePath);
                 Console.WriteLine("The icon \"Geology\" is designed by Magnific from Flaticon (www.flaticon.com).");
                 return args.Length == 1 && args[0] == "--help" ? 0 : 2;
             }
@@ -32,9 +33,16 @@ namespace WinDevCleaner
             }
             catch (Exception e)
             {
+                Log.Add("  " + e);
+                Log.Start();
                 Ui.Line();
                 Ui.Line("  Stopped because of an unexpected problem: " + e.Message, ConsoleColor.Red);
                 code = 1;
+            }
+            if (Log.Saved)
+            {
+                Ui.Line();
+                Ui.Line("  Log: " + Log.FilePath, ConsoleColor.DarkGray);
             }
 
             // Keep the window open after a double-click. In a terminal that was already open there is no need to wait.
@@ -111,6 +119,7 @@ namespace WinDevCleaner
             }
 
             // ---- 3. Clean. One step that fails never stops the others. ----
+            Log.Start();
             Ui.Title("Cleaning (big caches can take several minutes, please keep this window open)");
             if (doBrowsers) Try(() => Browsers.Clean(doPasswords));
             foreach (var step in caches.Concat(new[] { docker }).Where(s => s == docker ? doDocker : doCaches && s.Missing == null))
@@ -146,6 +155,7 @@ namespace WinDevCleaner
             try { action(); }
             catch (Exception e)
             {
+                Log.Add("    " + e);
                 string problem = "problem: " + (e.InnerException ?? e).Message.Split('\r', '\n')[0];
                 if (onProblem != null) onProblem(problem); else Ui.Row("", problem, ConsoleColor.Yellow);
             }
