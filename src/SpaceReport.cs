@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 
@@ -48,8 +47,7 @@ namespace WinDevCleaner
 
             foreach (var file in files.Where(IsOnDrive)) file.Bytes = Disk.FileSize(file.Path);
             Parallel.ForEach(folders.Where(IsOnDrive), new ParallelOptions { MaxDegreeOfParallelism = 4 }, folder => folder.Bytes = Disk.Size(folder.Path));
-            var bin = new RecycleBinInfo { Size = Marshal.SizeOf(typeof(RecycleBinInfo)) };
-            if (!Places.Testing && SHQueryRecycleBinW(drive, ref bin) == 0) files.Add(new Item("Recycle Bin", drive, "empty it") { Bytes = bin.Bytes });
+            if (!Places.Testing) files.Add(new Item("Recycle Bin", drive, "emptied by this app when you say yes") { Bytes = RecycleBin.Content(drive).Bytes });
 
             const long TooSmallToMatter = 100L << 20;
             foreach (var item in files.Concat(folders).Where(i => i.Bytes >= TooSmallToMatter).OrderByDescending(i => i.Bytes))
@@ -72,11 +70,5 @@ namespace WinDevCleaner
                             yield return new Item("Linux: " + name, Path.Combine(Disk.Plain(folder), "ext4.vhdx"), "clean up inside this Linux");
             }
         }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct RecycleBinInfo { public int Size; public long Bytes; public long Files; }
-
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern int SHQueryRecycleBinW(string drive, ref RecycleBinInfo info);
     }
 }

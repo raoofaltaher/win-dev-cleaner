@@ -9,7 +9,7 @@ using System.Threading;
 namespace WinDevCleaner
 {
     /// <summary>
-    /// Signs out of every browser by deleting cookies, sessions and site storage. Saved passwords only when asked.
+    /// Removes the caches of every browser. When asked, it also signs out by deleting cookies, sessions and site storage, and removes saved passwords.
     /// Bookmarks, history, open tabs, settings and extensions stay. Apps such as VS Code, Discord or Teams store their
     /// logins in a similar way, but they are not browsers and are never touched.
     /// </summary>
@@ -20,7 +20,13 @@ namespace WinDevCleaner
             public string Name;
             public string[] Programs;
             public bool IsFirefox;
+            public string Shared;               // the folder that all profiles have in common, null for Firefox
             public List<string> Profiles;
+
+            /// <summary>An open browser keeps a file in its folder locked. This also works for browsers that are not in the list below.</summary>
+            public bool IsOpen => IsFirefox
+                ? Profiles.Any(p => Disk.IsLocked(Path.Combine(p, "parent.lock")))
+                : Disk.IsLocked(Path.Combine(Shared, "lockfile"));
         }
 
         static readonly List<Browser> found = new List<Browser>();
@@ -35,11 +41,20 @@ namespace WinDevCleaner
             new[] { "zen", "Zen", "zen" }, new[] { "Waterfox", "Waterfox", "waterfox" }, new[] { "Floorp", "Floorp", "floorp" },
         };
 
+        // The browser makes these again, and removing them signs nobody out. Some are in each profile, some in the folder above.
+        // "Service Worker\ScriptCache" is not here on purpose: it contains the code of extensions.
+        static readonly string[] ChromiumCaches =
+        {
+            "Cache", "Code Cache", "System Cache", "Shared Dictionary", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache",
+            "GPUPersistentCache", "GraphiteDawnCache", "GrShaderCache", "ShaderCache", "component_crx_cache", "extensions_crx_cache",
+        };
+        static readonly string[] FirefoxCaches = { "cache2", "startupCache", "thumbnails" };
+
         // Chromium keeps the storage of extensions, such as password managers, in other folders. Those are left alone.
         static readonly string[] ChromiumSessions =
         {
             @"Network\Cookies", @"Network\Cookies-journal", "Cookies", "Cookies-journal", @"Network\Trust Tokens", @"Network\Trust Tokens-journal",
-            "Local Storage", "Session Storage", @"Service Worker\CacheStorage", "File System", "WebStorage", "Cache", "Code Cache", "GPUCache",
+            "Local Storage", "Session Storage", @"Service Worker\CacheStorage", "File System", "WebStorage",
         };
         static readonly string[] ChromiumPasswords =
         {
@@ -80,7 +95,7 @@ namespace WinDevCleaner
                 var profiles = new List<string> { edition.FullName };
                 profiles.AddRange(Profiles(edition.FullName));
                 profiles.AddRange(Disk.Folders(Path.Combine(edition.FullName, "_side_profiles")).Select(f => f.FullName));
-                Add(edition.Name, profiles, false);
+                Add(edition.Name, profiles, edition.FullName);
             }
 
             // Firefox and its relatives: a profiles.ini that lists the profile folders
@@ -92,7 +107,7 @@ namespace WinDevCleaner
                     .Where(Directory.Exists).ToList();
                 // Mail programs such as Thunderbird use the same layout, but they are not browsers.
                 bool isMail = profiles.Any(p => Directory.Exists(Path.Combine(p, "Mail")) || Directory.Exists(Path.Combine(p, "ImapMail")));
-                if (profiles.Count > 0 && !isMail && !ini.DirectoryName.EndsWith("Thunderbird")) Add(ini.Directory.Name, profiles, true);
+                if (profiles.Count > 0 && !isMail && !ini.DirectoryName.EndsWith("Thunderbird")) Add(ini.Directory.Name, profiles, null);
             }
         }
 
@@ -101,7 +116,7 @@ namespace WinDevCleaner
             string data = Path.Combine(folder.FullName, "User Data");
             if (!File.Exists(Path.Combine(data, "Local State"))) return;
             var profiles = Profiles(data).ToList();
-            if (profiles.Count > 0) Add(folder.Name, profiles, false);
+            if (profiles.Count > 0) Add(folder.Name, profiles, data);
         }
 
         static IEnumerable<string> Profiles(string folder)
@@ -109,7 +124,7 @@ namespace WinDevCleaner
             return Disk.Folders(folder).Where(f => f.Name == "Default" || f.Name.StartsWith("Profile ")).Select(f => f.FullName);
         }
 
-        static void Add(string folder, List<string> profiles, bool isFirefox)
+        static void Add(string folder, List<string> profiles, string shared)
         {
             var known = Known.FirstOrDefault(k => Regex.IsMatch(folder, @"\b" + k[0] + @"\b", RegexOptions.IgnoreCase));
             string edition = Regex.Match(folder, " (Beta|Dev|SxS|Nightly|Canary)$").Value;
@@ -117,27 +132,49 @@ namespace WinDevCleaner
             {
                 Name = known == null ? folder : known[1] + edition,
                 Programs = known == null ? new string[0] : known.Skip(2).ToArray(),
-                IsFirefox = isFirefox,
+                IsFirefox = shared == null,
+                Shared = shared,
                 Profiles = profiles,
             });
         }
 
+        /// <summary>The caches that exist. Some browsers, such as Opera and Firefox, keep the profile under Roaming but the cache in the same place under Local.</summary>
+        static IEnumerable<string> Caches(Browser browser)
+        {
+            var folders = browser.Profiles.Concat(new[] { browser.Shared }).Where(f => f != null).Select(Disk.Plain).Distinct().ToList();
+            var underLocal = folders.Where(f => f.StartsWith(Places.Roaming + "\\", StringComparison.OrdinalIgnoreCase)).Select(f => Places.Local + f.Substring(Places.Roaming.Length));
+            return folders.Concat(underLocal).SelectMany(f => (browser.IsFirefox ? FirefoxCaches : ChromiumCaches).Select(name => Path.Combine(f, name))).Where(Directory.Exists);
+        }
+
+        public static void List()
+        {
+            foreach (var browser in found) Ui.Row(browser.Name, Ui.Size(Caches(browser).Sum(Disk.Size)) + (browser.IsOpen ? ", open now" : ""));
+        }
+
         // ---------------------------------------------------------------- cleaning
 
-        public static void Clean(bool passwordsToo)
+        /// <summary>Always removes the caches. The rest only when the person agreed to it.</summary>
+        public static void Clean(bool signOut, bool passwordsToo)
         {
-            Close();
+            if (signOut) Close();
             foreach (var browser in found)
             {
                 Ui.Busy(browser.Name);
-                var tally = new Tally();
-                foreach (string profile in browser.Profiles)
+                if (!signOut && browser.IsOpen)
                 {
-                    if (browser.IsFirefox) CleanFirefox(profile, passwordsToo, tally);
-                    else CleanChromium(profile, passwordsToo, tally);
+                    Ui.Row(browser.Name, "is open, maybe in the background, so its cache stays. Close it and run this again");
+                    continue;
                 }
-                Ui.Row(browser.Name, "signed out" + (passwordsToo ? ", saved passwords and autofill removed" : "")
-                    + (tally.Skipped > 0 ? ". " + Ui.Count(tally.Skipped, "file") + " in use: close it and run this again" : ""));
+                var tally = new Tally();
+                foreach (string cache in Caches(browser).ToList()) Disk.Delete(cache, tally);
+                if (signOut)
+                    foreach (string profile in browser.Profiles)
+                    {
+                        if (browser.IsFirefox) CleanFirefox(profile, passwordsToo, tally);
+                        else CleanChromium(profile, passwordsToo, tally);
+                    }
+                Ui.Row(browser.Name, (signOut ? "signed out, " : "cache: ") + tally + (passwordsToo ? ", also saved passwords and autofill" : "")
+                    + (tally.Skipped > 0 ? ". Close it and run this again" : ""));
             }
         }
 
@@ -166,11 +203,6 @@ namespace WinDevCleaner
             foreach (string item in FirefoxSessions) Disk.Delete(Path.Combine(profile, item), tally);
             foreach (var site in Disk.Folders(Path.Combine(profile, @"storage\default")).Where(f => !f.Name.StartsWith("moz-extension"))) Disk.Delete(site.FullName, tally);
             if (passwordsToo) foreach (string item in FirefoxPasswords) Disk.Delete(Path.Combine(profile, item), tally);
-
-            // Firefox keeps its web cache in the same place under LocalAppData.
-            profile = Disk.Plain(profile);
-            if (profile.StartsWith(Places.Roaming, StringComparison.OrdinalIgnoreCase))
-                Disk.Delete(Path.Combine(Places.Local + profile.Substring(Places.Roaming.Length), "cache2"), tally);
         }
 
         static void Close()

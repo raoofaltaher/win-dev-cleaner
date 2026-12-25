@@ -36,9 +36,11 @@ jobs:
         shell: pwsh
         run: |
           npx --yes cowsay 'something for npx to clean'
+          Set-Content old.txt 'something for the Recycle Bin'; Add-Type -AssemblyName Microsoft.VisualBasic
+          [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("$pwd\old.txt", 'OnlyErrorDialogs', 'SendToRecycleBin')
           $output = @('y') * 12 | ./out/Win-Dev-Cleaner.exe
           $output
-          if ($LASTEXITCODE -or $output -match 'problem') { exit 1 }
+          if ($LASTEXITCODE -or $output -match 'problem' -or -not ($output -match 'Recycle Bin\s+emptied \(')) { exit 1 }
 
       - name: Check the version and the icon before a release
         if: startsWith(github.ref, 'refs/tags/')

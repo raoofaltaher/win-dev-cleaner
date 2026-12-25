@@ -17,7 +17,8 @@ My C: drive kept filling up with caches I never see, and I learned that terminal
 | **Docker** | stopped containers, unused images, build cache | running containers, volumes |
 | **Terminals** | saved command history of PowerShell, Git Bash, Linux (WSL), VS Code, Cursor, Windows Terminal and others | your terminal settings |
 | **AI tools** | saved prompts that look like they contain a key, or all prompts (Claude Code, Codex, OpenCode, Ollama, Docker AI) | sessions and chats |
-| **Browsers** | cookies, logins and site data. Saved passwords only if you type `DELETE` | bookmarks, history, extensions |
+| **Browsers** | caches. If you agree, also cookies, logins and site data. Saved passwords only if you type `DELETE` | bookmarks, history, extensions |
+| **Recycle Bin** | everything in it, if you agree | |
 
 It asks before it removes anything, and it skips whatever is not on your PC.
 

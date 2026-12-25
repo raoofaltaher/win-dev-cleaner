@@ -62,8 +62,9 @@ namespace WinDevCleaner
             // ---- 1. Look. Whatever is not on this PC is reported and skipped. ----
             var caches = new Step[] { new Uv(), new Npm(), new Npx(), CacheFolders.NuGet(), CacheFolders.Pip(), new OldTemp() };
             var docker = new Docker();
+            var bin = new RecycleBin();
             Ui.Title("Found on this PC");
-            foreach (var step in caches.Concat(new[] { docker }))
+            foreach (var step in caches.Concat(new Step[] { docker, bin }))
             {
                 Ui.Busy(step.Name);
                 Try(step.Look, problem => step.Missing = problem);
@@ -79,15 +80,17 @@ namespace WinDevCleaner
             {
                 if (terminals.Count > 0) { Ui.Title("Saved in terminals"); Try(Terminals.List); }
                 if (tools.Count > 0) { Ui.Title("Saved prompts"); Try(AiTools.List); }
+                if (browsers.Count > 0) { Ui.Title("Browser caches"); Try(Browsers.List); }
                 SpaceReport.Show();
                 return;
             }
 
             // ---- 2. Ask everything first, so the rest can run on its own. ----
             Ui.Title("What should be cleaned?");
-            bool anyCache = caches.Any(c => c.Missing == null);
-            bool doCaches = anyCache && Ui.Yes("Caches and old temp files? Programs download these again when needed.", enterMeansYes: true);
+            bool anyCache = browsers.Count > 0 || caches.Any(c => c.Missing == null);
+            bool doCaches = anyCache && Ui.Yes("Caches of programs and browsers, and old temp files? They are downloaded again when needed.", enterMeansYes: true);
             bool doDocker = docker.Missing == null && Ui.Yes("Docker? Removes stopped containers with the data inside them, unused images and build cache.\n  Running containers and volumes stay.");
+            bool doBin = bin.Missing == null && Ui.Yes("Empty the Recycle Bin (" + bin.Describe() + ")? This cannot be undone.");
             bool doTerminals = terminals.Count > 0 && Ui.Yes("Saved command history of all terminals above? This cannot be undone.");
 
             string prompts = "N";
@@ -101,7 +104,7 @@ namespace WinDevCleaner
             bool doBrowsers = browsers.Count > 0 && Ui.Yes("Sign out of all browsers above? Closes them and deletes cookies, logins and site data.");
             bool doPasswords = doBrowsers && Ui.Ask("Type DELETE to also remove saved passwords and autofill for good, or press Enter to keep them:") == "DELETE";
 
-            if (!doCaches && !doDocker && !doTerminals && prompts == "N" && !doBrowsers)
+            if (!doCaches && !doDocker && !doBin && !doTerminals && prompts == "N" && !doBrowsers)
             {
                 Ui.Line();
                 Ui.Line("  Nothing was selected, so nothing was changed.");
@@ -121,8 +124,8 @@ namespace WinDevCleaner
             // ---- 3. Clean. One step that fails never stops the others. ----
             Log.Start();
             Ui.Title("Cleaning (big caches can take several minutes, please keep this window open)");
-            if (doBrowsers) Try(() => Browsers.Clean(doPasswords));
-            foreach (var step in caches.Concat(new[] { docker }).Where(s => s == docker ? doDocker : doCaches && s.Missing == null))
+            if (doCaches || doBrowsers) Try(() => Browsers.Clean(signOut: doBrowsers, passwordsToo: doPasswords));
+            foreach (var step in caches.Concat(new Step[] { docker, bin }).Where(s => s == docker ? doDocker : s == bin ? doBin : doCaches && s.Missing == null))
             {
                 Ui.Busy(step.Name);
                 Try(() => Ui.Row(step.Name, step.Clean()), problem => Ui.Row(step.Name, problem));

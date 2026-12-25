@@ -36,11 +36,15 @@ function New-Profile([string]$name) {
         "$h\.ipython\profile_default\history.sqlite", "$r\nushell\history.txt", "$l\clink\clink_history", "$wt\buffer_1.txt", "$wt\elevated_2.txt",
         "$l\NuGet\v3-cache\a\b.nupkg", "$l\pip\cache\http-v2\a\b", "$l\pip\cache\wheels\c",
         "$chrome\Default\Network\Cookies", "$chrome\Profile 1\Network\Cookies", "$chrome\Default\Local Storage\leveldb\1.ldb", "$chrome\Default\IndexedDB\https_site_0.indexeddb.leveldb\a", "$chrome\Default\Service Worker\CacheStorage\a",
-        "$opera\Network\Cookies", "$fire\Profiles\p1\cookies.sqlite", "$fire\Profiles\p1\storage\default\https+++site\a", "$l\Mozilla\Firefox\Profiles\p1\cache2\a"
+        "$opera\Network\Cookies", "$fire\Profiles\p1\cookies.sqlite", "$fire\Profiles\p1\storage\default\https+++site\a"
+    $p.Caches = "$chrome\Default\Cache\Cache_Data\a", "$chrome\Profile 1\Code Cache\js\a", "$chrome\Default\Shared Dictionary\cache\a", "$chrome\GrShaderCache\a", "$chrome\component_crx_cache\a",
+        "$opera\GPUCache\a", "$l\Opera Software\Opera Stable\Cache\Cache_Data\a", "$l\Mozilla\Firefox\Profiles\p1\cache2\a", "$l\Mozilla\Firefox\Profiles\p1\startupCache\a"
+    $p.Gone += $p.Caches
     $p.Password = "$chrome\Default\Login Data", "$chrome\Profile 1\Login Data", "$opera\Login Data", "$fire\Profiles\p1\logins.json", "$fire\Profiles\p1\key4.db"
     $p.Stay = "$h\.viminfo", "$h\history.txt", "$h\.sometool\history", "$h\miniconda3\conda-meta\history", "$l\Python\Lib\idlelib\HISTORY.txt", "$r\App\usage-history.json", "$wt\settings.json",
         "$h\.claude\projects\p\session.jsonl", "$h\.codex\sessions\s.jsonl", "$l\pip\cache\something-else\a",
-        "$chrome\Default\Bookmarks", "$chrome\Default\History", "$chrome\Default\Sessions\Tabs_1", "$chrome\Default\Local Extension Settings\abc\a", "$chrome\Default\Service Worker\Database\a",
+        "$chrome\Default\Bookmarks", "$chrome\Default\History", "$chrome\Default\Sessions\Tabs_1", "$chrome\Default\Local Extension Settings\abc\a", "$chrome\Default\Service Worker\Database\a", "$chrome\Default\Service Worker\ScriptCache\a",
+        "$l\Opera Software\Opera Stable\other\a", "$r\Discord\Cache\Cache_Data\a",
         "$chrome\Default\IndexedDB\chrome-extension_abc_0.indexeddb.leveldb\a", "$fire\Profiles\p1\places.sqlite", "$fire\Profiles\p1\storage\default\moz-extension+++abc\a",
         "$r\Discord\Network\Cookies", "$r\Discord\Local State", "$r\Thunderbird\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\cookies.sqlite", "$r\OtherMail\Profiles\m\ImapMail\a",
         "$root\outside\file.txt", "$root\Users\outside.txt"
@@ -153,6 +157,14 @@ try {
     Write-Host 'Everything, also passwords and all prompts'
     $p = New-Profile 'everything'; New-File $p.Log ('old log ' * 150KB); $lock = [IO.File]::Open("$($p.Temp)\locked.tmp", 'Open', 'Read', 'None')
     $run = Start-App $p 'y', 'y', 'y', 'ALL', 'y', 'DELETE', ''; $lock.Close(); Test-Result $p $run $true
+
+    Write-Host 'Only caches: nobody is signed out, and an open browser is left alone'
+    $p = New-Profile 'caches'; New-File "$($p.Roaming)\Mozilla\Firefox\Profiles\p1\parent.lock" ''; $lock = [IO.File]::Open("$($p.Roaming)\Mozilla\Firefox\Profiles\p1\parent.lock", 'Open', 'ReadWrite', 'None')
+    $run = Start-App $p 'y', 'n', 'n', 'n', 'n'; $lock.Close()
+    Check "exit code 0 (got $($run.Code))" ($run.Code -eq 0); Check 'the open browser is reported' ($run.Text -match 'Firefox\s+is open, maybe in the background, so its cache stays')
+    foreach ($f in $p.Caches) { $open = $f -like '*Firefox*'; Check "cache, browser open=${open}: $f" ((Test-Gone $f) -ne $open) }
+    $logins = @($p.Gone | Where-Object { $_ -match '\\(Network\\Cookies|cookies\.sqlite|Local Storage|IndexedDB)' }) + $p.Password; Check 'there are logins to look at' ($logins.Count -ge 10)
+    foreach ($f in $logins) { Check "still signed in: $f" (-not (Test-Gone $f)) }
 
     Write-Host 'Answering no, no keyboard, and --list change nothing'
     $p = New-Profile 'untouched'; $before = Get-Snapshot $p

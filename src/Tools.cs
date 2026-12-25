@@ -183,6 +183,14 @@ namespace WinDevCleaner
             catch (Exception e) when (IsFileProblem(e)) { return 0; }
         }
 
+        /// <summary>True when another program has the file open for itself.</summary>
+        public static bool IsLocked(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try { using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) return false; }
+            catch (Exception e) when (IsFileProblem(e)) { return true; }
+        }
+
         /// <summary>Follows links, so a file that two profiles share is handled only once. Null when it does not exist.</summary>
         public static string RealPath(string path)
         {
